@@ -169,6 +169,18 @@ def _interpolate_ball_track(ball_track: list, max_gap: int = 3) -> list:
     return result
 
 
+def _court_fit_error(kps, H_frame) -> float:
+    """Mean pixel distance between detected court keypoints and the reference
+    court projected into the image by H_frame (lower = the points form a court)."""
+    reference = np.array(CourtReference().key_points, dtype=np.float32).reshape(-1, 1, 2)
+    try:
+        projected = cv2.perspectiveTransform(reference, np.asarray(H_frame, dtype=np.float64)).reshape(-1, 2)
+    except cv2.error:
+        return float("inf")
+    distances = [float(np.hypot(k[0] - p[0], k[1] - p[1])) for k, p in zip(kps, projected) if k is not None]
+    return float(np.mean(distances)) if distances else float("inf")
+
+
 def _detect_court_once(
     frames: list,
     court_detector,
@@ -176,7 +188,10 @@ def _detect_court_once(
 ) -> tuple:
     """
     Run court detection on the provided frames and return the homography
-    matrix + keypoints from the frame with the most valid detected keypoints.
+    matrix + keypoints from the frame with the most valid detected keypoints,
+    breaking ties by how well those keypoints fit a court. The keypoint model
+    always returns all 14 points, so in practice the fit decides — a clip that
+    opens on a close-up must not lock in a court read from the close-up.
 
     Args:
         frames: List of BGR frames to try (typically first N frames of video).
@@ -188,22 +203,25 @@ def _detect_court_once(
     """
     best_H_ref = None
     best_kps = None
-    best_kp_count = 0
+    best_rank = None
 
     for frame in frames:
         kps = court_detector.infer_single(frame)
         if kps is None:
             continue
         valid_count = sum(1 for k in kps if k is not None)
-        if valid_count <= best_kp_count:
-            continue
-        H_ref, _ = homography_estimator.estimate(kps)
+        H_ref, H_frame = homography_estimator.estimate(kps)
         if H_ref is None:
+            continue
+        rank = (-valid_count, _court_fit_error(kps, H_frame))
+        if best_rank is not None and rank >= best_rank:
             continue
         best_H_ref = H_ref
         best_kps = kps
-        best_kp_count = valid_count
+        best_rank = rank
 
+    if best_rank is not None:
+        print(f"[Court] startup keypoints fit the court to {best_rank[1]:.1f}px", flush=True)
     return best_H_ref, best_kps
 
 
