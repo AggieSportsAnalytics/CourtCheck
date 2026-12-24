@@ -1,9 +1,12 @@
-"""Tests for the Modal webhook in backend/app.py: validation, the early-stage
-heartbeats written as the claimed attempt, the hand-off to run_pipeline, and the
-superseded/failure paths. Supabase, the download, and the pipeline are faked."""
+"""Tests for backend/app.py. The webhook (process_video) authenticates,
+validates, and queues the GPU job; the job (process_recording) writes the
+early-stage heartbeats as the claimed attempt, hands off to run_pipeline, and
+handles the superseded/failure paths. Modal, Supabase, the download, and the
+pipeline are faked."""
 
 import asyncio
 import inspect
+import json
 import sys
 import types
 import uuid
@@ -54,7 +57,7 @@ class FakeDownload:
 
 
 @pytest.fixture
-def endpoint(monkeypatch, tmp_path):
+def job(monkeypatch, tmp_path):
     pytest.importorskip("modal")
     import supabase as supabase_module
     import backend.app as app_module
@@ -75,6 +78,26 @@ def endpoint(monkeypatch, tmp_path):
     fake_run.run_pipeline = run_pipeline
     monkeypatch.setitem(sys.modules, "backend.pipeline.run", fake_run)
 
+    raw = app_module.process_recording.get_raw_f()
+    state.call = lambda file_key=f"{MATCH}/clip.mp4": raw(MATCH, file_key, ATTEMPT)
+    return state
+
+
+@pytest.fixture
+def webhook(monkeypatch):
+    pytest.importorskip("modal")
+    import backend.app as app_module
+
+    state = SimpleNamespace(spawned=[], spawn_error=None)
+
+    async def spawn(*args):
+        if state.spawn_error:
+            raise state.spawn_error
+        state.spawned.append(args)
+        return SimpleNamespace(object_id="fc-test-call")
+
+    monkeypatch.setenv("MODAL_WEBHOOK_SECRET", SECRET)
+    monkeypatch.setattr(app_module, "process_recording", SimpleNamespace(spawn=SimpleNamespace(aio=spawn)))
     raw = app_module.process_video.get_raw_f()
 
     def call(payload, secret=SECRET):
@@ -89,12 +112,11 @@ def _payload(**overrides):
     return {"match_id": MATCH, "file_key": f"{MATCH}/clip.mp4", "attempt_id": ATTEMPT, **overrides}
 
 
-def test_reports_stages_as_the_attempt_and_hands_it_to_the_pipeline(endpoint, tmp_path):
-    assert endpoint.call(_payload()) == {"status": "done"}
-    progress = [(params["p_progress"], params["p_stage"]) for name, params in endpoint.db.rpc_calls]
-    assert progress == [(0.008, "Downloading recording"), (0.012, "Loading models")]
-    assert all(params["p_attempt_id"] == ATTEMPT for _, params in endpoint.db.rpc_calls)
-    assert endpoint.pipeline_calls == [(str(tmp_path / "clip.mp4"), MATCH, ATTEMPT)]
+def test_webhook_queues_the_gpu_job_and_answers_202(webhook):
+    response = webhook.call(_payload())
+    assert response.status_code == 202
+    assert json.loads(response.body) == {"status": "queued", "call_id": "fc-test-call"}
+    assert webhook.spawned == [(MATCH, f"{MATCH}/clip.mp4", ATTEMPT)]
 
 
 @pytest.mark.parametrize("payload", [
@@ -102,27 +124,45 @@ def test_reports_stages_as_the_attempt_and_hands_it_to_the_pipeline(endpoint, tm
     _payload(attempt_id="not-a-uuid"),
     _payload(file_key="someone-else/clip.mp4"),
     _payload(file_key=f"{MATCH}/../x.mp4"),
+    ["not", "an", "object"],
 ])
-def test_rejects_invalid_payloads(endpoint, payload):
-    response = endpoint.call(payload)
+def test_webhook_rejects_invalid_payloads(webhook, payload):
+    response = webhook.call(payload)
     assert response.status_code == 400
-    assert endpoint.db.rpc_calls == [] and endpoint.pipeline_calls == []
+    assert webhook.spawned == []
 
 
-def test_rejects_wrong_secret(endpoint):
+def test_webhook_rejects_wrong_secret(webhook):
     from fastapi import HTTPException
-    with pytest.raises(HTTPException):
-        endpoint.call(_payload(), secret="wrong")
+    with pytest.raises(HTTPException) as err:
+        webhook.call(_payload(), secret="wrong")
+    assert err.value.status_code == 401
+    assert webhook.spawned == []
 
 
-def test_superseded_attempt_never_starts_the_pipeline(endpoint):
-    endpoint.db.current = False  # reprocessed or reaped before this container started
-    assert endpoint.call(_payload()) == {"status": "superseded", "results_path": None}
-    assert [name for name, _ in endpoint.db.rpc_calls] == ["report_match_progress"]
-    assert endpoint.pipeline_calls == []
+def test_webhook_reports_503_when_the_job_cannot_be_queued(webhook):
+    webhook.spawn_error = ConnectionError("Modal control plane unavailable")
+    response = webhook.call(_payload())
+    assert response.status_code == 503
+    assert b"Modal control plane" not in response.body  # no internals leak to the caller
 
 
-def test_startup_failure_fails_only_this_attempt(endpoint, monkeypatch):
+def test_job_reports_stages_as_the_attempt_and_hands_it_to_the_pipeline(job, tmp_path):
+    assert job.call() == {"status": "done"}
+    progress = [(params["p_progress"], params["p_stage"]) for name, params in job.db.rpc_calls]
+    assert progress == [(0.008, "Downloading recording"), (0.012, "Loading models")]
+    assert all(params["p_attempt_id"] == ATTEMPT for _, params in job.db.rpc_calls)
+    assert job.pipeline_calls == [(str(tmp_path / "clip.mp4"), MATCH, ATTEMPT)]
+
+
+def test_superseded_attempt_never_starts_the_pipeline(job):
+    job.db.current = False  # reprocessed or reaped before this container started
+    assert job.call() == {"status": "superseded", "results_path": None}
+    assert [name for name, _ in job.db.rpc_calls] == ["report_match_progress"]
+    assert job.pipeline_calls == []
+
+
+def test_startup_failure_fails_only_this_attempt(job, monkeypatch):
     import backend.app as app_module
 
     def missing(*args, **kwargs):
@@ -130,9 +170,9 @@ def test_startup_failure_fails_only_this_attempt(endpoint, monkeypatch):
 
     monkeypatch.setattr(app_module.requests, "get", missing)
     with pytest.raises(requests.exceptions.HTTPError):
-        endpoint.call(_payload())
-    name, params = endpoint.db.rpc_calls[-1]
+        job.call()
+    name, params = job.db.rpc_calls[-1]
     assert name == "fail_match_processing"
     assert params["p_attempt_id"] == ATTEMPT
     assert params["p_error"].startswith("Processing could not start")
-    assert endpoint.pipeline_calls == []
+    assert job.pipeline_calls == []
