@@ -98,3 +98,6 @@ supabase_logs*.csv
 
 # Supabase CLI local state (linked project ref, CLI version cache)
 supabase/.temp/
+
+# Supabase CLI local branch state
+supabase/.branches/

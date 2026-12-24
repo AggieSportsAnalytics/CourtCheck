@@ -70,6 +70,32 @@ def ensure_720p(input_path, intermediate_path, target_width=1280, target_height=
     return intermediate_path
 
 
+# Shown to the coach when an upload is not a video the pipeline can decode.
+UNREADABLE_VIDEO_ERROR = (
+    "This file could not be read as a video. Upload the original recording "
+    "(MP4 or MOV) and try again."
+)
+
+
+class UnreadableVideoError(ValueError):
+    """The input is not a video OpenCV can decode (corrupt, truncated, or another format)."""
+
+
+def _require_readable_video(path: str) -> None:
+    """Raise UnreadableVideoError unless the file opens, decodes a frame, and reports a frame rate."""
+    cap = cv2.VideoCapture(path)
+    try:
+        opened = cap.isOpened()
+        decoded = bool(opened and cap.read()[0])
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0) if decoded else 0.0
+    finally:
+        cap.release()
+    if not decoded or not np.isfinite(fps) or fps <= 0:
+        raise UnreadableVideoError(
+            f"{os.path.basename(path)}: opened={opened} decoded_frame={decoded} fps={fps}"
+        )
+
+
 def _interpolate_player_detections(detections: list[dict]) -> list[dict]:
     """
     Fill empty player-detection frames by linearly interpolating between the
@@ -1761,6 +1787,10 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
             except Exception as e:
                 print(f"[Handedness] lookup failed, defaulting to right: {e}", flush=True)
 
+        # Before any model loads: an unreadable upload would otherwise run every
+        # stage on 0 frames and be stored as done with an unplayable video.
+        _require_readable_video(video_path)
+
         def update_progress(value: float, stage: "str | None" = None):
             pct = round(float(value) * 100, 1)
             label = f" — {stage}" if stage else ""
@@ -2603,6 +2633,7 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
             logging.exception("Pipeline failed for match %s", match_id)
             attempt.fail(
                 PROCESSED_VIDEO_UPLOAD_ERROR if isinstance(e, ProcessedVideoUploadError)
+                else UNREADABLE_VIDEO_ERROR if isinstance(e, UnreadableVideoError)
                 else "Processing failed. Please try again."
             )
         raise
