@@ -1,30 +1,21 @@
-# Figma to React
+# CourtCheck web app
 
-*Automatically synced with your [v0.app](https://v0.app) deployments*
+Next.js 16 (App Router, React 19, TypeScript, Tailwind CSS 4) frontend and API
+routes for CourtCheck. Setup, environment variables, architecture, and
+deployment are documented in the [root README](../../README.md).
 
-[![Deployed on Vercel](https://img.shields.io/badge/Deployed%20on-Vercel-black?style=for-the-badge&logo=vercel)](https://vercel.com/amaj-4063s-projects/v0-vofigmacourtcheck1-31)
-[![Built with v0](https://img.shields.io/badge/Built%20with-v0.app-black?style=for-the-badge)](https://v0.app/chat/nysaVJDms2F)
+```bash
+npm install
+npm run dev         # http://localhost:3000 (needs .env.local, see the root README)
+npm run typecheck   # tsc --noEmit
+npm test            # node --test: scouting-report parser against both stored formats
+npm run build       # production build
+npm run lint        # ESLint (next/core-web-vitals); see the root README for known findings
+```
 
-## Overview
-
-This repository will stay in sync with your deployed chats on [v0.app](https://v0.app).
-Any changes you make to your deployed app will be automatically pushed to this repository from [v0.app](https://v0.app).
-
-## Deployment
-
-Your project is live at:
-
-**[https://vercel.com/amaj-4063s-projects/v0-vofigmacourtcheck1-31](https://vercel.com/amaj-4063s-projects/v0-vofigmacourtcheck1-31)**
-
-## Build your app
-
-Continue building your app on:
-
-**[https://v0.app/chat/nysaVJDms2F](https://v0.app/chat/nysaVJDms2F)**
-
-## How It Works
-
-1. Create and modify your project using [v0.app](https://v0.app)
-2. Deploy your chats from the v0 interface
-3. Changes are automatically pushed to this repository
-4. Vercel deploys the latest version from this repository
+API routes live in `app/api/`. They authenticate with the user's Supabase
+session, then read and write through the service-role client in
+`lib/supabase/server.ts` with an explicit owner filter on every query.
+Processing state changes go through database functions
+(`claim_match_processing`, `delete_player`, …) described in
+[`supabase/README.md`](../../supabase/README.md).

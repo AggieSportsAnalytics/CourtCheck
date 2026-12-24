@@ -39,17 +39,22 @@ Per-user dashboards. The model:
 
 Enforced two ways:
 - **RLS policies** on `public.players` — `players_read_demo_or_own`, `players_insert_own`, `players_update_own`, `players_delete_own`. Service-role bypasses (admin API routes still work) but the policies cover any direct anon/authenticated REST call.
-- **API ownership checks** in `app/api/players/[id]/route.ts` — fetch + match `user_id` before PATCH/DELETE; the UPDATE itself also `.eq('user_id', user.id)` for race-safety.
+- **API ownership checks** in `app/api/players/[id]/route.ts` — fetch + match `user_id` before PATCH; the UPDATE itself also `.eq('user_id', user.id)` for race-safety. DELETE runs the `delete_player` database function, which deletes only the caller's player (and that player's recordings) in one transaction.
 
 POST always pins `user_id = caller`, so a client can't claim a row as someone else's. GET filters to `(user_id IS NULL OR user_id = caller)`.
+
+## Recording Access Model
+
+`public.matches` has RLS enabled with a single policy, `matches_select_own` (an authenticated user can read only their own rows); `anon` has no privileges and `authenticated` has no INSERT/UPDATE/DELETE. All writes go through API routes or the Modal worker with the service role, and processing state changes go through database functions executable only by `service_role` (`supabase/README.md`). A CHECK constraint requires every Storage path on a row to start with that row's id, so a row can never point the service-role signer at another recording's files. Storage buckets for user data are private; the API issues signed URLs that expire after one hour.
 
 ## Automated Scanning
 
 CI runs on every PR and push to `main`:
-- **CodeQL** — security-and-quality queries for JS/TS + Python
-- **npm audit** — fails on `high`+ severity
-- **pip-audit** — fails on any known CVE
-- **gitleaks** — secret scan on full history
+- **CI** (`ci.yml`) — backend tests, database migration/RLS/concurrency tests against Postgres, frontend typecheck, tests, and production build
+- **CodeQL** — security-extended queries for JS/TS + Python (also weekly)
+- **npm audit** — fails on `high`+ severity (also weekly)
+- **pip-audit** — fails on any known CVE outside the documented accepted-risk list (also weekly)
+- **TruffleHog** — verified-secret scan (PR diff; full repository on push); **gitleaks** runs in the pre-commit hook
 
 Dependabot runs weekly, groups minor + patch into single PRs per ecosystem.
 
@@ -58,7 +63,7 @@ Dependabot runs weekly, groups minor + patch into single PRs per ecosystem.
 Some hardening can't live in code. Apply these in the Supabase dashboard for the CourtCheck project:
 
 1. **Leaked-password protection (HIBP)** — *requires Supabase Pro plan.* Auth → Providers → Email → "Prevent use of leaked passwords". On Free tier, our signup form enforces minimum 10-char passwords as the next-best floor; revisit when we upgrade. ([docs](https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection))
-2. **Google OAuth — enabled.** Auth → Providers → Google. Authorized redirect URI in Google Cloud: `https://qfqcadgzvflsowzmmfmx.supabase.co/auth/v1/callback`.
+2. **Google OAuth — enabled.** Auth → Providers → Google. Authorized redirect URI in Google Cloud: `https://<project-ref>.supabase.co/auth/v1/callback`.
 3. **Enforce MFA on the AggieSportsAnalytics GitHub org owner account** — Settings → Password and authentication → 2FA → authenticator app. One-time; protects the project from a phished maintainer password.
 
 ## Storage Bucket Visibility + Caps
@@ -111,6 +116,6 @@ GROUP BY op, table_name;
 
 1. **Leaked-password protection (HIBP)** — *requires Supabase Pro plan.* Auth → Providers → Email → "Prevent use of leaked passwords". On Free tier, our signup form enforces minimum 10-char passwords as the next-best floor; revisit when we upgrade.
 2. **Min password length** — Auth → Providers → Email → set min length to 10 to match the client-side rule. ([docs](https://supabase.com/docs/guides/auth/password-security))
-3. **Google OAuth — enabled.** Auth → Providers → Google. Authorized redirect URI in Google Cloud: `https://qfqcadgzvflsowzmmfmx.supabase.co/auth/v1/callback`.
+3. **Google OAuth — enabled.** Auth → Providers → Google. Authorized redirect URI in Google Cloud: `https://<project-ref>.supabase.co/auth/v1/callback`.
 4. **Rate limit auth endpoints** — Auth → Rate Limits → set 'Sign-ups per IP' and 'Sign-ins per IP' to reasonable floors (e.g., 30/hour). Catches credential stuffing.
 5. **Enforce MFA on the AggieSportsAnalytics GitHub org owner account** — Settings → Password and authentication → 2FA → authenticator app.
