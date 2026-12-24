@@ -278,6 +278,7 @@ export default function RecordingDetailPage() {
 
   useEffect(() => {
     const controller = new AbortController();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- false positive: fetchRecording only sets state after awaiting fetch()
     fetchRecording(controller.signal);
     pollRef.current = setInterval(
       () => fetchRecording(controller.signal),

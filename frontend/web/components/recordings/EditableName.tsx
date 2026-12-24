@@ -27,12 +27,23 @@ export default function EditableName({ recordingId, initialName, variant = 'titl
   const [value, setValue] = useState(initialName);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [prevEditing, setPrevEditing] = useState(editing);
+  const [prevInitialName, setPrevInitialName] = useState(initialName);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
+  // Entering edit mode (or a new name arriving mid-edit) starts from the saved
+  // name with no error. Done during render so a stale draft never paints.
+  if (editing !== prevEditing || initialName !== prevInitialName) {
+    setPrevEditing(editing);
+    setPrevInitialName(initialName);
     if (editing) {
       setValue(initialName);
       setErr(null);
+    }
+  }
+
+  useEffect(() => {
+    if (editing) {
       requestAnimationFrame(() => {
         inputRef.current?.focus();
         inputRef.current?.select();

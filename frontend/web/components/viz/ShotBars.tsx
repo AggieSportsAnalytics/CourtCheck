@@ -35,15 +35,20 @@ export default function ShotBars({ data, ariaLabel }: Props) {
   const [widths, setWidths] = useState<number[]>(() => data.map(() => 0));
   const [displayPcts, setDisplayPcts] = useState<number[]>(() => data.map(() => 0));
   const [shown, setShown] = useState<boolean[]>(() => data.map(() => false));
+  const [prevData, setPrevData] = useState(data);
 
-  useEffect(() => {
-    // Reset to zero, then ramp on the next frame so CSS transitions catch the
-    // change. Without the reset, identical pct values across renders never
-    // re-fire the transition.
+  // Reset to zero when `data` changes (during render, so stale values never
+  // commit), then the effect below ramps so CSS transitions catch the change.
+  // Without the reset, identical pct values across renders never re-fire the
+  // transition.
+  if (data !== prevData) {
+    setPrevData(data);
     setWidths(data.map(() => 0));
     setDisplayPcts(data.map(() => 0));
     setShown(data.map(() => false));
+  }
 
+  useEffect(() => {
     if (typeof window === 'undefined') return;
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
