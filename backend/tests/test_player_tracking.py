@@ -30,6 +30,13 @@ MIN_TWO_PLAYER_FRAMES_PCT = 0.30   # at least 30% of sampled frames should have 
 MIN_FAR_PLAYER_FRAMES = 5          # far player must appear in at least 5 sampled frames
 FAR_PLAYER_MAX_CY = 300            # far player must appear in top 300px of 720p frame
 
+# The clip is local footage (calibration_frames/videos/ is gitignored), so these
+# integration tests run only where it exists.
+pytestmark = pytest.mark.skipif(
+    not os.path.exists(VIDEO_PATH),
+    reason="needs backend/calibration_frames/videos/test2.mov (local footage, not in git)",
+)
+
 
 @pytest.fixture(scope="module")
 def player_tracker():
