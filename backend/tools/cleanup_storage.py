@@ -3,8 +3,9 @@
 Dry-run by default: prints exactly what would change and exits. Pass --apply to execute.
 
 Tiers (each opt-in via a flag so the safe set can run alone):
-  --safe        orphan result files (no match row), pending rows that never received an
-                upload, the stale `processing` row (marked failed), raw videos of failed rows
+  --safe        orphan result files (no match row), pending rows older than 2 days that never
+                received an upload, processing rows with no activity for 2 days (marked failed),
+                raw videos of failed rows
   --raw-older N delete raw-videos for `done` matches older than N days (raw is only needed
                 to reprocess; the rendered results stay)
   --match ID..  delete specific matches entirely (row + raw + results)
@@ -95,7 +96,7 @@ def _mb(n: int) -> str:
 
 
 def _plan(client: Client, args) -> list[dict]:
-    matches = client.call("GET", "/rest/v1/matches?select=id,status,created_at,name,input_path&limit=1000")
+    matches = client.call("GET", "/rest/v1/matches?select=id,status,created_at,updated_at,name,input_path&limit=1000")
     by_id = {m["id"]: m for m in matches}
     raw = client.list_objects(BUCKET_RAW)
     results = client.list_objects(BUCKET_RESULTS)
@@ -108,16 +109,20 @@ def _plan(client: Client, args) -> list[dict]:
             actions.append({"kind": "delete_objects", "bucket": BUCKET_RESULTS, "names": [n for n, _ in orphan],
                             "bytes": sum(s for _, s in orphan), "why": "result files whose match row no longer exists"})
         cutoff = (datetime.now(timezone.utc) - timedelta(days=STALE_PROCESSING_DAYS)).isoformat()
-        stale = [m["id"] for m in matches if m["status"] == "processing" and m["created_at"] < cutoff]
+        # Staleness is the last write to the row, not the upload date: a reprocess
+        # of an old recording is live even though its created_at is old.
+        stale = [m["id"] for m in matches if m["status"] == "processing" and m["updated_at"] < cutoff]
         for mid in stale:
             actions.append({"kind": "mark_failed", "id": mid,
-                            "why": f"stuck in processing since {by_id[mid]['created_at'][:10]}"})
+                            "why": f"no processing activity since {by_id[mid]['updated_at'][:10]}"})
         failed = {m["id"] for m in matches if m["status"] == "failed"} | set(stale)
         raw_failed = [(n, s) for n, s, _ in raw if n.split("/")[0] in failed]
         if raw_failed:
             actions.append({"kind": "delete_objects", "bucket": BUCKET_RAW, "names": [n for n, _ in raw_failed],
                             "bytes": sum(s for _, s in raw_failed), "why": "raw video of failed / stale rows"})
-        pending = [m["id"] for m in matches if m["status"] == "pending" and m["id"] not in have_storage]
+        # A young pending row is an upload still in flight; only old ones are abandoned.
+        pending = [m["id"] for m in matches
+                   if m["status"] == "pending" and m["created_at"] < cutoff and m["id"] not in have_storage]
         if pending:
             actions.append({"kind": "delete_rows", "ids": pending, "why": "pending rows that never received an upload"})
 
@@ -168,9 +173,9 @@ def _apply(client: Client, actions: list[dict]) -> None:
         elif a["kind"] == "delete_rows":
             client.call("DELETE", "/rest/v1/matches?id=in.(" + ",".join(a["ids"]) + ")", None, {"Prefer": "return=minimal"})
         elif a["kind"] == "mark_failed":
-            client.call("PATCH", f"/rest/v1/matches?id=eq.{a['id']}",
-                        {"status": "failed", "error": "Processing never completed. Upload the video again to reprocess."},
-                        {"Prefer": "return=minimal"})
+            # Guarded: re-checks under a row lock, so a run that wrote since the plan is left alone.
+            client.call("POST", "/rest/v1/rpc/reap_stale_processing",
+                        {"p_stale_after": f"{STALE_PROCESSING_DAYS} days", "p_match_id": a["id"]})
         print("applied:", a["kind"], a.get("why"))
 
 

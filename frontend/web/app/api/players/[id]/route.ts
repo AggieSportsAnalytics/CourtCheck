@@ -60,22 +60,12 @@ export async function GET(
 
     const includeTemplates = !user.user_metadata?.onboarding_template;
     const ownerFilter = includeTemplates ? `user_id.is.null,user_id.eq.${user.id}` : `user_id.eq.${user.id}`;
-    let { data, error } = await supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from('players')
       .select('id, name, position, year, photo_url, handedness, user_id, created_at')
       .eq('id', id)
       .or(ownerFilter)
       .single();
-    if (error && typeof error.message === 'string' && error.message.includes('does not exist')) {
-      const retry = await supabaseAdmin
-        .from('players')
-        .select('id, name, position, year, photo_url, user_id, created_at')
-        .eq('id', id)
-        .or(ownerFilter)
-        .single();
-      data = retry.data as typeof data;
-      error = retry.error;
-    }
 
     if (error || !data) {
       return NextResponse.json({ error: 'Player not found' }, { status: 404 });
@@ -172,13 +162,6 @@ export async function PATCH(
       .eq('user_id', user.id);
 
     if (error) {
-      if (typeof error.message === 'string' && error.message.includes('does not exist')) {
-        console.error('Handedness column missing. Apply 20260513_add_player_handedness.sql', error);
-        return NextResponse.json(
-          { error: 'Could not save handedness. Try again in a moment.' },
-          { status: 500 },
-        );
-      }
       console.error('Player update error', error);
       return NextResponse.json({ error: 'Failed to update player' }, { status: 500 });
     }
@@ -212,85 +195,43 @@ export async function DELETE(
 
     const { id } = await params;
 
-    // Ownership check: only the row's owner can delete. Template rows (user_id null)
-    // are not deletable. 404 (not 403) for non-owned rows to avoid leaking
-    // existence of other users' players.
-    const { data: ownerRow, error: ownerErr } = await fetchPlayerForOwnershipCheck(id);
-    if (ownerErr || !ownerRow) {
-      return NextResponse.json({ error: 'Player not found' }, { status: 404 });
-    }
-    if (ownerRow.user_id !== user.id) {
-      return NextResponse.json({ error: 'Player not found' }, { status: 404 });
-    }
-
-    // Cascade: the caller chose to delete this player's recordings too. The
-    // matches.player_id FK has no ON DELETE rule, so the matches rows must go
-    // before the player row or the final delete fails with a FK violation.
-    // Fetch storage paths first so we can clean up the buckets afterward.
-    const { data: matches, error: matchErr } = await supabaseAdmin
-      .from('matches')
-      .select(
-        'id, input_path, results_path, bounce_heatmap_path, player_heatmap_path, player_shot_map_path',
-      )
-      .eq('player_id', id)
-      .eq('user_id', user.id);
-
-    if (matchErr) {
-      console.error('Player delete: match lookup error', matchErr);
-      return NextResponse.json({ error: 'Failed to delete player' }, { status: 500 });
-    }
-
-    if (matches && matches.length > 0) {
-      const { error: matchDeleteErr } = await supabaseAdmin
-        .from('matches')
-        .delete()
-        .eq('player_id', id)
-        .eq('user_id', user.id);
-
-      if (matchDeleteErr) {
-        console.error('Player delete: match delete error', matchDeleteErr);
-        return NextResponse.json({ error: 'Failed to delete recordings' }, { status: 500 });
-      }
-
-      // Rows are gone — clean up storage. Non-blocking: log but don't fail the
-      // request, since the DB (source of truth) is already consistent.
-      const rawPaths = matches
-        .map((m) => m.input_path)
-        .filter(Boolean) as string[];
-      if (rawPaths.length > 0) {
-        const { error: rawError } = await supabaseAdmin.storage
-          .from('raw-videos')
-          .remove(rawPaths);
-        if (rawError) console.error('Storage cleanup error (raw-videos):', rawError);
-      }
-
-      const resultsPaths = matches
-        .flatMap((m) => [
-          m.results_path,
-          m.bounce_heatmap_path,
-          m.player_heatmap_path,
-          m.player_shot_map_path,
-        ])
-        .filter(Boolean) as string[];
-      if (resultsPaths.length > 0) {
-        const { error: resultsError } = await supabaseAdmin.storage
-          .from('results')
-          .remove(resultsPaths);
-        if (resultsError) console.error('Storage cleanup error (results):', resultsError);
-      }
-    }
-
-    // Re-assert ownership in the delete itself (defense in depth against a race
-    // between the ownership fetch above and this write).
-    const { error: delErr } = await supabaseAdmin
-      .from('players')
-      .delete()
-      .eq('id', id)
-      .eq('user_id', user.id);
-
+    // One transaction deletes the player's recordings and the player (the roster
+    // dialog tells the coach recordings go too) and returns their Storage keys.
+    // Only the owner's rows match; template rows (user_id null) never do.
+    const { data: deleted, error: delErr } = await supabaseAdmin.rpc('delete_player', {
+      p_player_id: id,
+      p_user_id: user.id,
+    });
     if (delErr) {
+      // P0002: not found or not owned; 22P02: malformed id. 404 either way so
+      // the response never reveals whether another coach's player exists.
+      if (delErr.code === 'P0002' || delErr.code === '22P02') {
+        return NextResponse.json({ error: 'Player not found' }, { status: 404 });
+      }
       console.error('Player delete error', delErr);
       return NextResponse.json({ error: 'Failed to delete player' }, { status: 500 });
+    }
+
+    // Rows are gone — clean up storage. Non-blocking: log but don't fail the
+    // request, since the DB (source of truth) is already consistent.
+    const matches = (deleted ?? []) as {
+      input_path: string | null;
+      results_path: string | null;
+      bounce_heatmap_path: string | null;
+      player_heatmap_path: string | null;
+      player_shot_map_path: string | null;
+    }[];
+    const rawPaths = matches.map((m) => m.input_path).filter(Boolean) as string[];
+    if (rawPaths.length > 0) {
+      const { error: rawError } = await supabaseAdmin.storage.from('raw-videos').remove(rawPaths);
+      if (rawError) console.error('Storage cleanup error (raw-videos):', rawError);
+    }
+    const resultsPaths = matches
+      .flatMap((m) => [m.results_path, m.bounce_heatmap_path, m.player_heatmap_path, m.player_shot_map_path])
+      .filter(Boolean) as string[];
+    if (resultsPaths.length > 0) {
+      const { error: resultsError } = await supabaseAdmin.storage.from('results').remove(resultsPaths);
+      if (resultsError) console.error('Storage cleanup error (results):', resultsError);
     }
 
     return new NextResponse(null, { status: 204 });

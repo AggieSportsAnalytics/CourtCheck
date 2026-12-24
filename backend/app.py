@@ -74,43 +74,32 @@ async def process_video(request: Request):
             raise ValueError("Expected an object")
         match_id = payload.get("match_id")
         file_key = payload.get("file_key")
+        attempt_id = payload.get("attempt_id")
         if not isinstance(match_id, str):
             raise ValueError("Missing recording ID")
         uuid.UUID(match_id)
+        if not isinstance(attempt_id, str):
+            raise ValueError("Missing processing attempt")
+        uuid.UUID(attempt_id)
         if not isinstance(file_key, str) or not file_key.startswith(f"{match_id}/"):
             raise ValueError("Storage key does not belong to the recording")
         if any(part in ("", ".", "..") for part in file_key.split("/")):
             raise ValueError("Invalid storage key")
     except (ValueError, TypeError):
-        return JSONResponse({"error": "Invalid recording ID or storage key."}, status_code=400)
+        return JSONResponse({"error": "Invalid recording ID, attempt, or storage key."}, status_code=400)
 
-    supabase = None
+    from backend.pipeline.attempts import AttemptSuperseded, ProcessingAttempt
 
-    def _stage(stage: str, progress: float, *, failure: str | None = None) -> None:
-        """Write an early-stage breadcrumb to Supabase so the UI shows what's
-        happening during the 15-90s window between the trigger-process webhook
-        and run_pipeline's heartbeat. Without this the page sat on
-        'Calibrating the court · STARTING' (derived stage from progress=0)
-        for the entire Modal cold-start + download + import phase.
-        Defensive on column-missing so an un-migrated environment still
-        runs to completion."""
-        nonlocal supabase
-        payload: dict = {"progress": round(float(progress), 3), "processing_stage": stage}
-        if failure:
-            payload = {**payload, "status": "failed", "error": failure}
-        try:
-            if supabase is None:
-                from supabase import create_client
-                supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_ROLE_KEY"])
-            supabase.table("matches").update(payload).eq("id", match_id).execute()
-            print(f"[Stage] {stage} ({progress:.3f})", flush=True)
-        except Exception as e:
-            payload.pop("processing_stage", None)
-            try:
-                supabase.table("matches").update(payload).eq("id", match_id).execute()
-                print(f"[Stage] {stage} ({progress:.3f}) — stage col missing", flush=True)
-            except Exception as e2:
-                print(f"[Stage] {stage} write failed: {e2}", flush=True)
+    # Not "attempt": the download retry loop below already uses that name.
+    run_attempt = None
+
+    def _stage(stage: str, progress: float) -> None:
+        """Write an early-stage breadcrumb so the UI shows what's happening
+        during the 15-90s between the trigger-process webhook and
+        run_pipeline's heartbeat (cold start, download, imports). Raises
+        AttemptSuperseded if this attempt is no longer current."""
+        run_attempt.report(progress, stage)
+        print(f"[Stage] {stage} ({progress:.3f})", flush=True)
 
     try:
         from supabase import create_client
@@ -119,6 +108,7 @@ async def process_video(request: Request):
             os.environ["SUPABASE_URL"],
             os.environ["SUPABASE_SERVICE_ROLE_KEY"],
         )
+        run_attempt = ProcessingAttempt(supabase, match_id, attempt_id)
 
         _stage("Downloading recording", 0.008)
 
@@ -169,11 +159,15 @@ async def process_video(request: Request):
         _stage("Loading models", 0.012)
 
         from backend.pipeline.run import run_pipeline
+    except AttemptSuperseded as exc:
+        print(f"[Stage] not starting: {exc}", flush=True)
+        return {"status": "superseded", "results_path": None}
     except Exception:
-        _stage("Processing could not start", 0, failure="Processing could not start. Press Reprocess to try again.")
+        if run_attempt is not None:
+            run_attempt.fail("Processing could not start. Press Reprocess to try again.")
         raise
 
-    result = run_pipeline(video_path, match_id)
+    result = run_pipeline(video_path, match_id, attempt_id=attempt_id)
 
     return result
 

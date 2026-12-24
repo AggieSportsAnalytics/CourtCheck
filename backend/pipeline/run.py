@@ -13,6 +13,7 @@ from backend.vision.camera_identify import CameraMatch, filename_camera_hint, id
 from backend.vision.heatmaps import generate_minimap_heatmaps, generate_player_shot_dot_map
 from backend.vision.postprocess import detect_shot_frames
 
+from backend.pipeline.attempts import AttemptSuperseded, ProcessingAttempt
 from backend.pipeline.config import PipelineConfig
 from backend.pipeline.rallies import (
     RALLY_GAP_SECONDS,
@@ -1788,8 +1789,8 @@ def _identify_camera_for_video(video_path: str, config: PipelineConfig, court_de
     )
 
 
-def _record_camera_match(supabase, match_id: str, camera_id: str | None, match: CameraMatch, hint: str | None):
-    """Write optional camera metadata; pre-migration failures must not fail a run."""
+def _record_camera_match(attempt: ProcessingAttempt, camera_id: str | None, match: CameraMatch, hint: str | None):
+    """Write the camera decision for this attempt. Diagnostic only: a failed write logs and the run continues."""
     def finite_or_none(value):
         return float(value) if value is not None and np.isfinite(value) else None
 
@@ -1804,14 +1805,19 @@ def _record_camera_match(supabase, match_id: str, camera_id: str | None, match: 
         "keypoint_agrees": match.keypoint_agrees,
     }
     try:
-        supabase.table("matches").update({"camera_id": camera_id, "camera_match": metadata}).eq("id", match_id).execute()
+        attempt.update_metadata({"camera_id": camera_id, "camera_match": metadata})
     except Exception as e:
-        print(f"[Camera] Decision write failed (camera columns may be missing): {e}", flush=True)
+        print(f"[Camera] Decision write failed: {e}", flush=True)
 
 
-def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, config: PipelineConfig = None):
+def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, config: PipelineConfig = None,
+                 attempt_id: str | None = None):
     """
     Main pipeline entry point (Modal-compatible).
+
+    Outside local_mode every database write belongs to processing attempt
+    ``attempt_id`` (claimed by /api/trigger-process); the run stops as soon as
+    that attempt is no longer the recording's current one.
     """
     import sys
     from backend.models import BallDetector, PlayerTracker, BounceDetector, ActionRecognition, PoseStrokeClassifier, TrajectoryRectifier
@@ -1822,7 +1828,12 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
     except Exception:
         pass
 
+    if not local_mode and not attempt_id:
+        raise ValueError("attempt_id is required outside local_mode")
+
     print(f"[Pipeline] Starting — match_id={match_id[:8]}", flush=True)
+    supabase = None
+    attempt: ProcessingAttempt | None = None
     try:
         if config is None:
             config = PipelineConfig()
@@ -1844,7 +1855,6 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
 
         device = config.device
 
-        supabase = None
         # Near-player handedness. Defaults to 'right' if no player_id is
         # bound to this match, the player has no handedness set, or we're in
         # local_mode without DB access. Used inside the swing-classification
@@ -1852,32 +1862,12 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
         near_player_handedness: str = "right"
         if not local_mode:
             supabase = get_supabase()
-            # Heartbeat write — happens BEFORE any model loading so the
-            # frontend's processing pane reaches a non-zero progress value the
-            # moment Modal enters run_pipeline. Was previously delayed until
-            # `update_progress(0.01, "Loading models")` AFTER ~10s of model
-            # imports / weight loads, so users saw STARTING for 30-60s.
-            # Heartbeat lands AFTER /api/trigger-process and app.py's stage
-            # writes already bumped progress to ~0.012. Use 0.018 here so the
-            # bar moves forward (not backward) and the user sees handoff into
-            # the actual pipeline.
-            try:
-                supabase.table("matches").update({
-                    "status": "processing",
-                    "progress": 0.018,
-                    "processing_stage": "Starting pipeline",
-                }).eq("id", match_id).execute()
-                print(f"[Heartbeat] Wrote status=processing progress=0.018 to {match_id[:8]}", flush=True)
-            except Exception as e:
-                # If processing_stage column missing, retry without it.
-                try:
-                    supabase.table("matches").update({
-                        "status": "processing",
-                        "progress": 0.018,
-                    }).eq("id", match_id).execute()
-                    print(f"[Heartbeat] Wrote status=processing progress=0.018 (no stage col)", flush=True)
-                except Exception as e2:
-                    print(f"[Heartbeat] FAILED: {e2}", flush=True)
+            attempt = ProcessingAttempt(supabase, match_id, attempt_id)
+            # Heartbeat BEFORE any model loading so the processing pane moves the
+            # moment Modal enters run_pipeline. 0.018 stays above app.py's stage
+            # writes (~0.012) so the bar never moves backward.
+            attempt.report(0.018, "Starting pipeline")
+            print(f"[Heartbeat] attempt {attempt_id[:8]} started for {match_id[:8]}", flush=True)
 
             # Resolve near-player handedness from matches.player_id ->
             # players.handedness. Failure paths (no player_id, missing
@@ -1914,27 +1904,10 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
 
         def update_progress(value: float, stage: "str | None" = None):
             pct = round(float(value) * 100, 1)
-            payload: dict = {"progress": round(float(value), 3)}
-            if stage is not None:
-                payload["processing_stage"] = stage
             label = f" — {stage}" if stage else ""
-            if supabase:
-                try:
-                    resp = supabase.table("matches").update(payload).eq("id", match_id).execute()
-                    if hasattr(resp, "data") and resp.data is not None and len(resp.data) == 0:
-                        print(f"[Progress] WARNING {pct}%{label} updated 0 rows (match_id={match_id} not found?)", flush=True)
-                    else:
-                        print(f"[Progress] {pct}%{label}", flush=True)
-                except Exception as e:
-                    if "processing_stage" in payload:
-                        payload.pop("processing_stage")
-                        try:
-                            supabase.table("matches").update(payload).eq("id", match_id).execute()
-                            print(f"[Progress] {pct}%{label} (stage column missing — wrote progress only)", flush=True)
-                        except Exception as e2:
-                            print(f"[Progress] supabase update failed: {e2}", flush=True)
-                    else:
-                        print(f"[Progress] supabase update failed: {e}", flush=True)
+            if attempt is not None:
+                attempt.report(value, stage)  # raises AttemptSuperseded if this run is no longer current
+                print(f"[Progress] {pct}%{label}", flush=True)
             else:
                 print(f"Progress: {pct}%{label}", flush=True)
 
@@ -2079,8 +2052,8 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
             else:
                 print("[Pipeline] WARNING: Court detection failed on startup frames")
 
-        if not local_mode:
-            _record_camera_match(supabase, match_id, config.camera_id, camera_match, filename_hint)
+        if attempt is not None:
+            _record_camera_match(attempt, config.camera_id, camera_match, filename_hint)
 
         # ---------- Pass 1: Ball + Player tracking + pose extraction ----------
         cap = cv2.VideoCapture(video_path)
@@ -2595,9 +2568,6 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
         )
 
         # ---------- Heatmap generation ----------
-        bounce_heatmap_path = None
-        player_heatmap_path = None
-        player_shot_map_path = None
         local_bounce_path = None
         local_player_path = None
         local_shot_map_path = None
@@ -2632,6 +2602,11 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
             print(f"[Heatmap] Saved: {', '.join(saved)}")
 
         # ---------- Make streamable + upload ----------
+        # Encoding (<=15 min budget) and uploading (<=10 min) are the longest
+        # stretches without a progress write. Heartbeat before each so the
+        # stale-run reaper (20 min of silence) never mistakes them for a dead
+        # run, and so a superseded run stops before it touches Storage.
+        update_progress(0.96, "Encoding your recording")
         streamable_output = make_streamable_mp4(
             local_output_path,
             source_audio_path=original_video_path,
@@ -2639,6 +2614,7 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
         results_path = None
 
         if not local_mode:
+            update_progress(0.97, "Saving your recording")
             upload_results = upload_results_parallel(
                 local_video_path=streamable_output,
                 match_id=match_id,
@@ -2649,17 +2625,18 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
             results_path = upload_results.get("results_path")
             if not results_path:
                 raise ProcessedVideoUploadError(PROCESSED_VIDEO_UPLOAD_ERROR)
-            bounce_heatmap_path = upload_results.get("bounce_heatmap_path")
-            player_heatmap_path = upload_results.get("player_heatmap_path")
-            player_shot_map_path = upload_results.get("player_shot_map_path")
 
-            update_data = {
-                "status": "done",
-                "progress": 1.0,
+            # One statement writes every result and marks the recording done, so
+            # a row can never mix two runs or be "done" with half its data.
+            # Heatmaps that failed to upload are stored as null rather than
+            # leaving a previous run's image beside this run's numbers.
+            completed = attempt.complete({
                 "results_path": results_path,
+                "bounce_heatmap_path": upload_results.get("bounce_heatmap_path"),
+                "player_heatmap_path": upload_results.get("player_heatmap_path"),
+                "player_shot_map_path": upload_results.get("player_shot_map_path"),
                 "fps": fps,
                 "num_frames": total_frames,
-                # Tennis stats
                 "bounce_count": len(bounces_valid),
                 "shot_count": len(shots_data),
                 "rally_count": rally_count,
@@ -2669,43 +2646,16 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
                 "backhand_count": final_backhand,
                 "serve_count": final_serve,
                 "scouting_report": scouting_report,
-            }
-            # shots column requires the 20260513_add_shots migration — skip gracefully
-            try:
-                supabase.table("matches").update({"shots": shots_data}).eq("id", match_id).execute()
-            except Exception:
-                pass
-            # coverage_grid requires the 20260513_add_coverage_grid migration — skip gracefully
-            try:
-                supabase.table("matches").update({"coverage_grid": coverage_grid}).eq("id", match_id).execute()
-            except Exception:
-                pass
-            # Coach-insight summaries require the 20260513_add_coach_insights migration.
-            # Each is wrapped independently so a partial migration still persists what it can.
-            for col, payload in (
-                ("position_summary", position_summary),
-                ("net_approach_summary", net_approach_summary),
-                ("error_summary", error_summary),
-                ("rallies", rallies),
-                ("rally_summary", rally_summary),
-            ):
-                try:
-                    supabase.table("matches").update({col: payload}).eq("id", match_id).execute()
-                except Exception:
-                    pass
-            if bounce_heatmap_path:
-                update_data["bounce_heatmap_path"] = bounce_heatmap_path
-            if player_heatmap_path:
-                update_data["player_heatmap_path"] = player_heatmap_path
-            # player_shot_map_path requires the column to exist in Supabase;
-            # skip gracefully if not yet migrated
-            if player_shot_map_path:
-                try:
-                    supabase.table("matches").update({"player_shot_map_path": player_shot_map_path}).eq("id", match_id).execute()
-                except Exception:
-                    pass  # column not yet migrated
-
-            supabase.table("matches").update(update_data).eq("id", match_id).execute()
+                "shots": shots_data,
+                "coverage_grid": coverage_grid,
+                "position_summary": position_summary,
+                "net_approach_summary": net_approach_summary,
+                "error_summary": error_summary,
+                "rallies": rallies,
+                "rally_summary": rally_summary,
+            })
+            if not completed:
+                raise AttemptSuperseded(f"attempt {attempt_id[:8]} ended before its results were saved")
             print(f"[Pipeline] Done — bounces={len(bounces_valid)}/{len(bounces_all)} shots={len(shots_data)} rallies={rally_count} | in={in_bounds_bounces} out={out_bounds_bounces} | FH={final_forehand} BH={final_backhand} Srv={final_serve}")
 
             # ---------- Storage cleanup: deferred ----------
@@ -2779,15 +2729,19 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
                 "rally_count": rally_count,
             },
         }
+    except AttemptSuperseded as e:
+        # Reprocessed, reaped as stale, or deleted while this run was working.
+        # The recording's current attempt owns its row; write nothing.
+        print(f"[Pipeline] Stopping without writing results: {e}", flush=True)
+        return {"status": "superseded", "results_path": None}
     except Exception as e:
-        if supabase:
+        if attempt is not None:
             import logging
             logging.exception("Pipeline failed for match %s", match_id)
-            supabase.table("matches").update({
-                "status": "failed",
-                "error": PROCESSED_VIDEO_UPLOAD_ERROR if isinstance(e, ProcessedVideoUploadError) else "Processing failed. Please try again.",
-                "progress": 0
-            }).eq("id", match_id).execute()
+            attempt.fail(
+                PROCESSED_VIDEO_UPLOAD_ERROR if isinstance(e, ProcessedVideoUploadError)
+                else "Processing failed. Please try again."
+            )
         raise
 
 
