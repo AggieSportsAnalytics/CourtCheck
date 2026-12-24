@@ -16,8 +16,8 @@ import httpx
 _TUS_CHUNK_SIZE = 6 * 1024 * 1024  # Supabase requires 6MB TUS chunks (last may be smaller)
 _UPLOAD_MAX_ATTEMPTS = 4
 _STORAGE_TIMEOUT_SEC = 120.0  # per-request timeout; also capped by the overall upload budget
-_UPLOAD_BUDGET_SEC = 600.0  # overall wall-clock per artifact across retries (< the 1800s job cap)
-_FFMPEG_BUDGET_SEC = 900  # overall encode budget shared across codec attempts (< the 1800s job cap)
+_UPLOAD_BUDGET_SEC = 600.0  # overall wall-clock per artifact across retries (no heartbeat meanwhile: < the 20-minute stale window)
+_FFMPEG_BUDGET_SEC = 900  # overall encode budget shared across codec attempts (no heartbeat meanwhile: < the 20-minute stale window)
 
 PROCESSED_VIDEO_UPLOAD_ERROR = "The analyzed video could not be saved. Press Reprocess to try again."
 

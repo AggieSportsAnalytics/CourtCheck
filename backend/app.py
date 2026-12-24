@@ -106,10 +106,19 @@ async def process_video(request: Request):
     return JSONResponse({"status": "queued", "call_id": call.object_id}, status_code=202)
 
 
+# On an A10G the pipeline takes about 4.7x the recording's length at 30 fps (a
+# 2-minute 1080p clip took 567 s on 2026-12-24) and about twice that at 60 fps,
+# so the 15-minute upload cap (frontend/web/hooks/useVideoUpload.ts) needs up to
+# ~2.5 hours. A run that stops reporting progress is failed by the database
+# after 20 minutes and stops at its next write; a hung process still holds the
+# GPU until this timeout.
+GPU_JOB_TIMEOUT_SECONDS = 3 * 60 * 60
+
+
 @app.function(
     image=image,
     gpu="A10G",
-    timeout=1800,
+    timeout=GPU_JOB_TIMEOUT_SECONDS,
     secrets=[
         modal.Secret.from_name("supabase-secrets"),
         modal.Secret.from_name("openai-secrets"),

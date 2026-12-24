@@ -214,7 +214,7 @@ export default function UploadPage() {
         </h1>
         {!compact && (
           <Prose className="max-w-[56ch] text-ink-soft">
-            One MP4 from behind the baseline. Processing takes about 15 minutes.
+            One MP4 from behind the baseline. Processing takes about 5 to 10 minutes per minute of video.
           </Prose>
         )}
       </div>
