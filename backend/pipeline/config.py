@@ -175,3 +175,35 @@ class PipelineConfig:
     # Number of progress updates to send per per-frame loop pass (more = finer
     # granularity in the UI). Each update is a single supabase UPDATE — cheap.
     progress_update_frequency: int = 40
+
+
+# ========== AI scouting report ==========
+# The only place the scouting-report model is named. OpenAI retires models on a
+# schedule (gpt-4o-mini shuts down on 2027-01-14; see
+# https://developers.openai.com/api/docs/deprecations). To migrate: set
+# SCOUTING_REPORT_MODEL on the Modal "openai-secrets" secret (no code change) or
+# change DEFAULT_SCOUTING_MODEL, then re-run the comparison in
+# backend/eval/scouting/README.md before shipping. gpt-6.1-terra at "low" effort
+# was chosen on 2026-12-23 (docs/2026-12-23-scouting-model-evaluation.md);
+# gpt-6-luna at "none" is the cheaper, slightly less accurate alternative.
+DEFAULT_SCOUTING_MODEL = "gpt-6.1-terra"
+DEFAULT_SCOUTING_REASONING_EFFORT = "low"
+
+
+@dataclass(frozen=True)
+class ScoutingModelConfig:
+    """Model and request limits for the scouting report (Responses API)."""
+
+    model: str = field(default_factory=lambda: os.environ.get("SCOUTING_REPORT_MODEL", DEFAULT_SCOUTING_MODEL))
+    # "none" disables reasoning (and is the only effort GPT-6 models accept
+    # temperature with); "low" spends ~100 reasoning tokens here. Empty
+    # omits the parameter, for models without reasoning support.
+    reasoning_effort: str = field(
+        default_factory=lambda: os.environ.get("SCOUTING_REPORT_REASONING_EFFORT", DEFAULT_SCOUTING_REASONING_EFFORT))
+    # Covers reasoning tokens plus the ~400-token JSON report.
+    max_output_tokens: int = 2000
+    # Per HTTP request. The SDK retries timeouts, 429s and 5xx with backoff.
+    request_timeout_sec: float = 40.0
+    sdk_max_retries: int = 2
+    # Re-ask when the model returns an incomplete or invalid report.
+    content_attempts: int = 2
