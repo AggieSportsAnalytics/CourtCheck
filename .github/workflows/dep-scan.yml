@@ -5,6 +5,9 @@ on:
     branches: [main]
   push:
     branches: [main]
+  schedule:
+    # Weekly, so advisories published between merges still surface.
+    - cron: '0 9 * * 1'
 
 permissions:
   contents: read
