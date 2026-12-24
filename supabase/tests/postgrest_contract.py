@@ -73,12 +73,17 @@ def main() -> int:
         psql("-f", str(ROOT / "supabase/tests/seed.sql"))
         psql("-c", "CREATE ROLE authenticator LOGIN NOINHERIT; GRANT anon, authenticated, service_role TO authenticator;")
 
-        conf = work / "postgrest.conf"
-        conf.write_text(
-            f'db-uri = "postgresql:///cc_api?host={work}&port={PORT_PG}&user=authenticator"\n'
-            f'db-schemas = "public"\ndb-anon-role = "anon"\njwt-secret = "{JWT_SECRET}"\n'
-            f'server-port = {PORT_API}\n')
-        procs.append(subprocess.Popen([binary, str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        # PostgREST reads PGRST_* settings from its environment, so the test's
+        # JWT secret is never written to a config file.
+        pgrst_env = {
+            **os.environ,
+            "PGRST_DB_URI": f"postgresql:///cc_api?host={work}&port={PORT_PG}&user=authenticator",
+            "PGRST_DB_SCHEMAS": "public",
+            "PGRST_DB_ANON_ROLE": "anon",
+            "PGRST_JWT_SECRET": JWT_SECRET,
+            "PGRST_SERVER_PORT": str(PORT_API),
+        }
+        procs.append(subprocess.Popen([binary], env=pgrst_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         base = f"http://localhost:{PORT_API}"
         for _ in range(50):
             try:
