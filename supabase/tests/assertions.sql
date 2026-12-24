@@ -37,17 +37,15 @@ BEGIN
            AND attname IN ('status', 'progress', 'user_id', 'created_at', 'updated_at')),
          'status/progress/user_id/created_at/updated_at must be NOT NULL';
 
-  ASSERT (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'matches_user_id_fkey')
-         = 'FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE', 'matches.user_id FK';
-  ASSERT (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'matches_player_id_fkey')
-         LIKE 'FOREIGN KEY (player_id) REFERENCES %players(id) ON DELETE SET NULL', 'matches.player_id FK';
-  ASSERT (SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.matches'::regclass AND contype = 'f') = 2,
-         'matches must have exactly two foreign keys';
+  -- Foreign keys exactly as the legacy migrations left them: the migrations do
+  -- not change what deleting an account does (policy deferred).
+  ASSERT (SELECT array_agg(pg_get_constraintdef(oid)) FROM pg_constraint
+           WHERE conrelid = 'public.matches'::regclass AND contype = 'f')::text
+         LIKE '{"FOREIGN KEY (player_id) REFERENCES %players(id)"}', 'matches: only the player_id FK, no ON DELETE rule';
   ASSERT (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'players_user_id_fkey')
-         LIKE '%ON DELETE CASCADE', 'players.user_id FK';
+         LIKE '%ON DELETE CASCADE', 'players.user_id FK (20260910)';
   ASSERT (SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.matches'::regclass AND convalidated
-           AND conname IN ('matches_status_check', 'matches_progress_range', 'matches_artifact_paths_scoped',
-                           'matches_user_id_fkey', 'matches_player_id_fkey')) = 5,
+           AND conname IN ('matches_status_check', 'matches_progress_range', 'matches_artifact_paths_scoped')) = 3,
          'constraints must exist and be validated';
 
   ASSERT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.matches'::regclass), 'RLS must be on';
@@ -113,11 +111,6 @@ BEGIN
     INSERT INTO public.matches (id, user_id) VALUES (v_id, NULL);
     RAISE EXCEPTION 'user_id NOT NULL missing';
   EXCEPTION WHEN not_null_violation THEN NULL;
-  END;
-  BEGIN
-    INSERT INTO public.matches (id, user_id) VALUES (v_id, gen_random_uuid());
-    RAISE EXCEPTION 'user_id FK missing';
-  EXCEPTION WHEN foreign_key_violation THEN NULL;
   END;
   -- defaults fill a minimal row
   INSERT INTO public.matches (user_id, input_path, id) VALUES (c_user, v_id || '/ok.mp4', v_id);
@@ -409,16 +402,15 @@ ROLLBACK;
 BEGIN;
 DO $$
 BEGIN
-  -- Deleting a player outside the API unlinks recordings instead of failing.
-  DELETE FROM public.players WHERE id = '20000000-0000-4000-8000-0000000000b1';
-  ASSERT (SELECT player_id FROM public.matches WHERE id = '30000000-0000-4000-8000-000000000009') IS NULL,
-         'player delete sets recording.player_id NULL';
-  -- Deleting an account removes its players and recordings (previously blocked
-  -- by the player_id FK or left orphaned rows).
-  DELETE FROM auth.users WHERE id = 'cccccccc-0000-4000-8000-000000000003';
-  ASSERT NOT EXISTS (SELECT 1 FROM public.matches WHERE user_id = 'cccccccc-0000-4000-8000-000000000003'), 'recordings cascade';
-  ASSERT NOT EXISTS (SELECT 1 FROM public.players WHERE user_id = 'cccccccc-0000-4000-8000-000000000003'), 'players cascade';
-  RAISE NOTICE 'ok T7 foreign-key deletion rules';
+  -- Foreign keys are unchanged (account-deletion policy deferred; run_db_tests.sh
+  -- compares account deletion before and after the migrations). A player that
+  -- recordings still reference cannot be deleted outside delete_player().
+  BEGIN
+    DELETE FROM public.players WHERE id = '20000000-0000-4000-8000-0000000000b1';
+    RAISE EXCEPTION 'deleting a referenced player outside delete_player() must still fail';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+  RAISE NOTICE 'ok T7 foreign keys unchanged';
 END
 $$;
 ROLLBACK;

@@ -2,10 +2,11 @@
 -- attempts and maintenance rollbacks.
 --
 -- Restores every object the migration replaced, from
--- courtcheck_private.migration_backup: foreign keys and CHECK constraints
--- (with their prior definitions), matches RLS policies, column defaults and
+-- courtcheck_private.migration_backup: CHECK constraints (with their prior
+-- definitions), matches RLS policies, column defaults and
 -- nullability, the notes column type, table privileges, and the original audit
--- trigger. Objects the migration created are removed.
+-- trigger. Objects the migration created are removed. Foreign keys are never
+-- touched by the migration, so there is nothing to restore for them.
 --
 -- Deliberately kept: columns that only add data (camera_id, camera_match) and
 -- notes content (converted back to text losslessly).
@@ -142,7 +143,6 @@ BEGIN
 END
 $$;
 
-DROP FUNCTION IF EXISTS courtcheck_private.ensure_foreign_key(regclass, name, name, text);
 DROP FUNCTION IF EXISTS courtcheck_private.ensure_check(regclass, name, text);
 DROP FUNCTION IF EXISTS courtcheck_private.ensure_default(regclass, name, text);
 DROP FUNCTION IF EXISTS courtcheck_private.ensure_not_null(regclass, name);

@@ -9,9 +9,12 @@
 -- constraints, and policies are brought to their canonical form by
 -- 20261223000000_matches_integrity.sql, which runs on every environment.
 
+-- user_id has no foreign key: none is visible in production and no migration
+-- ever created one, and what deleting an account should do to its recordings
+-- is undecided (supabase/README.md, "Account deletion").
 CREATE TABLE IF NOT EXISTS public.matches (
   id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id             uuid REFERENCES auth.users (id) ON DELETE CASCADE,
+  user_id             uuid,
   status              text NOT NULL DEFAULT 'pending',
   progress            real DEFAULT 0,
   error               text,

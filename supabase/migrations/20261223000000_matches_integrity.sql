@@ -12,9 +12,11 @@
 --   3. Constraints: status values, progress range, NOT NULL where the data
 --      already guarantees it, and artifact paths scoped to the row's own folder
 --      (the API signs whatever path a row holds with the service role).
---   4. Foreign keys get explicit deletion rules: deleting a player unlinks its
---      recordings (ON DELETE SET NULL) instead of failing; deleting an account
---      deletes its recordings, matching what 20260910 does for players.
+--   4. Foreign keys are left exactly as they are. What deleting a coach account
+--      does to their players and recordings is decided by the foreign keys on
+--      matches.user_id, matches.player_id, and players.user_id; that policy is
+--      undecided (supabase/README.md, "Account deletion"), so this migration
+--      only reports their current definitions.
 --   5. updated_at, maintained by trigger.
 --   6. RLS on matches is reduced to one owner-only SELECT policy. The app
 --      reads and writes matches only with the service role, so no
@@ -23,7 +25,7 @@
 --   7. The audit trigger stops recording progress-only and no-op updates,
 --      which were ~94% of audit_log.
 --
--- Anything replaced (foreign keys, policies, constraints, the notes type) is
+-- Anything replaced (policies, constraints, the notes type) is
 -- saved to courtcheck_private.migration_backup first, so
 -- supabase/rollback/20261223000000_matches_integrity.down.sql can restore the
 -- exact prior state. Safe to re-run.
@@ -67,40 +69,6 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
     SELECT 1 FROM courtcheck_private.migration_backup
      WHERE migration = '20261223000000_matches_integrity'
        AND object_type = p_type AND table_name = p_table::text AND object_name = p_name)
-$$;
-
--- Replace every single-column foreign key on p_table(p_column) with the
--- canonical one, unless it is already exactly that.
-CREATE OR REPLACE FUNCTION courtcheck_private.ensure_foreign_key(
-  p_table regclass, p_column name, p_name name, p_definition text
-) RETURNS void
-LANGUAGE plpgsql SET search_path = '' AS $$
-DECLARE
-  r record;
-  v_ok boolean := false;
-BEGIN
-  FOR r IN
-    SELECT c.conname, pg_get_constraintdef(c.oid) AS def
-      FROM pg_catalog.pg_constraint c
-      JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
-     WHERE c.conrelid = p_table AND c.contype = 'f'
-       AND array_length(c.conkey, 1) = 1 AND a.attname = p_column
-  LOOP
-    IF r.conname = p_name AND r.def = p_definition THEN
-      v_ok := true;
-    ELSE
-      PERFORM courtcheck_private.record('constraint', p_table, r.conname,
-                                        jsonb_build_object('definition', r.def));
-      EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', p_table, r.conname);
-    END IF;
-  END LOOP;
-
-  IF NOT v_ok THEN
-    EXECUTE format('ALTER TABLE %s ADD CONSTRAINT %I %s NOT VALID', p_table, p_name, p_definition);
-    EXECUTE format('ALTER TABLE %s VALIDATE CONSTRAINT %I', p_table, p_name);
-    PERFORM courtcheck_private.record('created_constraint', p_table, p_name);
-  END IF;
-END
 $$;
 
 -- (Re)create a named CHECK constraint; a pre-existing definition with the same
@@ -305,18 +273,32 @@ SELECT courtcheck_private.ensure_check('public.matches', 'matches_artifact_paths
 $c$);
 
 -- ---------------------------------------------------------------------------
--- 3. Foreign keys with explicit deletion rules
+-- 3. Foreign keys: reported, never changed
 -- ---------------------------------------------------------------------------
-SELECT courtcheck_private.ensure_foreign_key('public.matches', 'user_id', 'matches_user_id_fkey',
-  'FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE');
-
-SELECT courtcheck_private.ensure_foreign_key('public.matches', 'player_id', 'matches_player_id_fkey',
-  'FOREIGN KEY (player_id) REFERENCES public.players(id) ON DELETE SET NULL');
-
--- Re-assert 20260910000000_players_cascade_on_user_delete.sql; whether production
--- received it could not be verified.
-SELECT courtcheck_private.ensure_foreign_key('public.players', 'user_id', 'players_user_id_fkey',
-  'FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE');
+-- Adding, removing, or changing any of these would change what deleting a
+-- coach account does (for example, a matches.user_id foreign key with ON
+-- DELETE CASCADE would start deleting recordings). That decision is deferred;
+-- the definitions are printed so the migration log records them.
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT c.conrelid::regclass AS tbl, c.conname, pg_get_constraintdef(c.oid) AS def
+      FROM pg_catalog.pg_constraint c
+     WHERE c.contype = 'f' AND c.conrelid IN ('public.matches'::regclass, 'public.players'::regclass)
+     ORDER BY 1, 2
+  LOOP
+    RAISE NOTICE 'Foreign key left unchanged: % %: %', r.tbl, r.conname, r.def;
+  END LOOP;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint c
+      JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+     WHERE c.conrelid = 'public.matches'::regclass AND c.contype = 'f' AND a.attname = 'user_id') THEN
+    RAISE NOTICE 'matches.user_id has no foreign key (left unchanged): deleting an account does not delete its recordings.';
+  END IF;
+END
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 4. Indexes
