@@ -53,11 +53,12 @@ checks(section, name, value) AS (
     FROM pg_catalog.pg_class c
    WHERE c.oid IN ('public.matches'::regclass, 'public.players'::regclass, 'public.audit_log'::regclass)
   UNION ALL
-  SELECT '06 rls', p.tablename || '.' || p.policyname,
+  SELECT '06 rls', p.schemaname || '.' || p.tablename || '.' || p.policyname,
          p.cmd || ' to ' || array_to_string(p.roles, ',') || ' using ' || coalesce(p.qual, '-')
          || ' check ' || coalesce(p.with_check, '-')
     FROM pg_catalog.pg_policies p
-   WHERE p.schemaname = 'public' AND p.tablename IN ('matches', 'players')
+   WHERE (p.schemaname = 'public' AND p.tablename IN ('matches', 'players'))
+      OR (p.schemaname = 'storage' AND p.tablename = 'objects')
   UNION ALL
   SELECT '07 functions', p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
          'service_role=' || has_function_privilege('service_role', p.oid, 'EXECUTE')
