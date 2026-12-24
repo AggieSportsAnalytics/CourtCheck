@@ -221,7 +221,6 @@ export function useVideoUpload(
         // Diagnostic: log every poll response so we can see in browser devtools
         // whether the chain Modal → Supabase → /api/status → hook is alive.
         // Look for `[Poll]` lines; progress should monotonically rise.
-        // eslint-disable-next-line no-console
         console.log(
           `[Poll] +${dtMs}ms status=${data.status} progress=${data.progress} stage=${data.stage ?? 'null'}`,
         );
