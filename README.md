@@ -196,15 +196,18 @@ re-run that comparison (`backend/eval/scouting/README.md`) before changing model
 
 ```bash
 python -m pytest backend/tests -q                  # backend (data-dependent tests skip without local footage)
+ruff check backend supabase                        # Python syntax errors and undefined names
 supabase/tests/run_db_tests.sh                     # migrations, RLS, state machine, concurrency, rollback
-cd frontend/web && npm run typecheck && npm test && npm run build
+cd frontend/web && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
 Optional: `POSTGREST_BIN=/path/to/postgrest python supabase/tests/postgrest_contract.py`
 (API contract through a real PostgREST), `python supabase/tests/rehearse_on_production_copy.py`
 (read-only production rehearsal), and the scouting-model evaluation. CI
-(`.github/workflows/ci.yml`) runs the first three on pull requests into `main` and
-on pushes to `main`.
+(`.github/workflows/ci.yml`) runs all of the above except the optional checks
+on pull requests into `main` and on pushes to `main`, and checks that every
+pull-request commit follows Conventional Commits. How to contribute, and what
+"done" means: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## 14. Deployment
 
@@ -225,7 +228,6 @@ on pushes to `main`.
 - Shot-map seeking targets the bounce, not the stroke, and assumes constant frame rate (`docs/2026-07-05-courtcheck-triage.md`, E2).
 - "Missed returns" can include opponent winners; unbound players are assumed right-handed (triage E3, E4).
 - The bounce model was validated on Court 2 footage only (triage E5).
-- `npm run lint` reports pre-existing React-hooks findings that still need fixing; CI does not gate on lint yet.
 - Model weights are not public.
 
 Built by Aggie Sports Analytics at UC Davis. 🐮
