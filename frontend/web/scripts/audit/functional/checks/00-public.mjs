@@ -173,7 +173,7 @@ export const checks = [
   check('PUB-12', 'Missing reset tokens leave the coach without a visible error.', 'Redirect to login with the invalid/expired-link error displayed.', (page, r) => callbackError(page, r, '/auth/reset-password', 'Invalid or expired reset link')),
 ];
 
-export default async function ({ collector, shared }) {
+export default async function runPublicChecks({ collector, shared }) {
   const { browser, ctx } = await openAnon();
   try { await runModule({ ctx, collector, shared }, checks, area, { authed: false, drifts }); }
   finally { await browser.close(); }

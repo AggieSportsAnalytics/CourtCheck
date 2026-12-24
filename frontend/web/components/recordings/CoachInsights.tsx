@@ -210,7 +210,7 @@ function NetApproachTile({
         headline={`${data.approaches} approached · ${data.wins} won (${Number.isFinite(data.win_pct) ? `${Math.round(data.win_pct)}%` : 'Not recorded'}).`}
       />
       <div className="text-[0.88rem] text-ink-mute mb-2">
-        Win rate is a heuristic: the rally ended within 3 seconds with the opponent's ball out.
+        Win rate is a heuristic: the rally ended within 3 seconds with the opponent&apos;s ball out.
       </div>
       <TimestampList
         items={data.events.map((e) => ({
@@ -258,7 +258,7 @@ function ErrorTile({
         headline={`${data.total} error${data.total === 1 ? '' : 's'}: ${missed} unreturned, ${oob} out.`}
       />
       <Prose className="text-ink-soft mb-3 -mt-1.5">
-        An unreturned ball landed in the player's half without a swing. This includes the opponent's placements as well as the player's errors.
+        An unreturned ball landed in the player&apos;s half without a swing. This includes the opponent&apos;s placements as well as the player&apos;s errors.
       </Prose>
       <div className="space-y-1.5 mb-3">
         {rows.map((r, i) => (

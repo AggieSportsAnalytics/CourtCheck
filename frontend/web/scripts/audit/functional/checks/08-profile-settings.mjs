@@ -55,4 +55,4 @@ export const checks = [
   }),
   check('SET-03', 'Profile or settings overflows or logs errors at a supported width.', 'Both account pages have zero overflow/errors at all four widths.', (page, r) => viewportChecks(page, r, ['/profile', '/settings'])),
 ];
-export default async function (args) { await runModule(args, checks, area); }
+export default async function runProfileSettingsChecks(args) { await runModule(args, checks, area); }

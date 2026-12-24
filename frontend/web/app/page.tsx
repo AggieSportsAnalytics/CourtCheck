@@ -157,8 +157,8 @@ export default function DashboardPage() {
 
   const greetingPrefix = greetingFor(now.getHours());
 
-  const players = playersRes?.players ?? [];
-  const recordings = recordingsRes?.recordings ?? [];
+  const players = useMemo(() => playersRes?.players ?? [], [playersRes]);
+  const recordings = useMemo(() => recordingsRes?.recordings ?? [], [recordingsRes]);
 
   const isEmpty = !loading && players.length === 0 && recordings.length === 0;
 
@@ -411,7 +411,7 @@ function NetworkError() {
         className="inline-flex items-center gap-2 font-mono uppercase tracking-[0.12em] text-[0.82rem] text-clay"
       >
         <span aria-hidden className="w-1.5 h-1.5 rounded-full bg-clay" />
-        Couldn't load dashboard
+        Couldn&apos;t load dashboard
       </span>
       <h1
         className="text-ink mt-4"
@@ -423,7 +423,7 @@ function NetworkError() {
           fontSize: 'clamp(28px, 3vw, 40px)',
         }}
       >
-        Couldn't load your dashboard.
+        Couldn&apos;t load your dashboard.
       </h1>
       <p className="text-ink-soft mt-3">
         Check your connection and try again. If this keeps happening, your

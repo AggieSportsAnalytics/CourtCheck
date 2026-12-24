@@ -130,7 +130,6 @@ export default function UploadPage() {
     const key = `${status}|${procPct}|${stage ?? 'null'}`;
     if (key === lastLogRef.current) return;
     lastLogRef.current = key;
-    // eslint-disable-next-line no-console
     console.log(`[Upload] status=${status} progress=${procPct}% stage=${stage ?? 'null'}`);
   }, [status, procPct, stage]);
 

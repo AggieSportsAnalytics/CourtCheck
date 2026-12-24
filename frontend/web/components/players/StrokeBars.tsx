@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 /**
  * Horizontal stroke bars (FH / BH / Serve / Volley).
@@ -56,6 +56,16 @@ export function StrokeBars({ rows }: { rows: StrokeRow[] }) {
   )
 }
 
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
+
+function subscribeReducedMotion(onChange: () => void) {
+  const mq = window.matchMedia(REDUCED_MOTION)
+  mq.addEventListener('change', onChange)
+  return () => mq.removeEventListener('change', onChange)
+}
+const getReducedMotion = () => window.matchMedia(REDUCED_MOTION).matches
+const getServerReducedMotion = () => false
+
 function StrokeBarRow({
   row,
   widthPct,
@@ -66,28 +76,26 @@ function StrokeBarRow({
   share: number
 }) {
   const ref = useRef<HTMLDivElement>(null)
-  const [drawn, setDrawn] = useState(false)
+  const [inView, setInView] = useState(false)
+  // Reduced motion skips the scroll reveal and draws the bar outright.
+  const reduce = useSyncExternalStore(subscribeReducedMotion, getReducedMotion, getServerReducedMotion)
+  const drawn = reduce || inView
 
   useEffect(() => {
     const el = ref.current
-    if (!el) return
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (reduce) {
-      setDrawn(true)
-      return
-    }
+    if (!el || reduce) return
     const io = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
-          if (entry.isIntersecting) setDrawn(true)
-          else setDrawn(false)
+          if (entry.isIntersecting) setInView(true)
+          else setInView(false)
         })
       },
       { threshold: 0.4 },
     )
     io.observe(el)
     return () => io.disconnect()
-  }, [])
+  }, [reduce])
 
   return (
     <div ref={ref} className="flex flex-col gap-1.5">

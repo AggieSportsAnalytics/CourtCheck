@@ -126,4 +126,4 @@ export const checks = [
     for (let i = 0; i < await buttons.count(); i++) await buttons.nth(i).click({ trial: true });
   } })),
 ];
-export default async function (args) { await runModule(args, checks, area, { drifts }); }
+export default async function runRecordingsListChecks(args) { await runModule(args, checks, area, { drifts }); }

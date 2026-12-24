@@ -47,4 +47,4 @@ async function scan(page, r, predicate, shared) {
 }
 
 export const checks = rules.map(([id, title, expected, predicate]) => check(id, title, expected, (page, r, shared) => scan(page, r, predicate, shared), 'P2'));
-export default async function (args) { await runModule(args, checks, area); }
+export default async function runCopyChecks(args) { await runModule(args, checks, area); }

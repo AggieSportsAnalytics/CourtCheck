@@ -90,6 +90,7 @@ export default function RallyTable({ rallies, videoRef, fps }: Props) {
   }
 
   const fpsSafe = fps && fps > 0 ? fps : 30;
+  const openRally = openIdx === null ? undefined : visible.find((r) => r.rally_idx === openIdx);
 
   const seekToFrame = (frame: number) => {
     const v = videoRef.current;
@@ -197,52 +198,47 @@ export default function RallyTable({ rallies, videoRef, fps }: Props) {
         </table>
       </div>
 
-      {openIdx !== null &&
-        (() => {
-          const rally = visible.find((r) => r.rally_idx === openIdx);
-          if (!rally) return null;
-          return (
-            <div className="mt-4 pt-4 border-t border-line">
-              <div className="font-mono text-[0.82rem] uppercase tracking-[0.12em] text-ink-mute mb-2">
-                Rally {rally.rally_idx + 1} · {rally.shot_count} shots ·{' '}
-                {Number.isFinite(rally.duration_s) ? `${rally.duration_s.toFixed(1)}s` : '–'}
-              </div>
-              <ol className="space-y-1.5">
-                {rally.shots.map((s, i) => (
-                  <li
-                    key={`${rally.rally_idx}-${i}`}
-                    className="flex items-center gap-3 text-[0.95rem]"
+      {openRally && (
+        <div className="mt-4 pt-4 border-t border-line">
+          <div className="font-mono text-[0.82rem] uppercase tracking-[0.12em] text-ink-mute mb-2">
+            Rally {openRally.rally_idx + 1} · {openRally.shot_count} shots ·{' '}
+            {Number.isFinite(openRally.duration_s) ? `${openRally.duration_s.toFixed(1)}s` : '–'}
+          </div>
+          <ol className="space-y-1.5">
+            {openRally.shots.map((s, i) => (
+              <li
+                key={`${openRally.rally_idx}-${i}`}
+                className="flex items-center gap-3 text-[0.95rem]"
+              >
+                <span className="text-ink-mute font-mono tabular-nums w-6">
+                  {i + 1}.
+                </span>
+                <span className="w-20 shrink-0 text-ink-soft">
+                  {s.player === 1 ? 'You' : 'Opponent'}
+                </span>
+                <span className="w-20 capitalize">{s.stroke}</span>
+                <button
+                  type="button"
+                  className="cc-ts-chip cc-ts-neutral"
+                  onClick={() => seekToFrame(s.frame)}
+                >
+                  <span
+                    className="font-mono text-[0.82rem] tabular-nums"
+                    style={{ fontFeatureSettings: '"tnum"' }}
                   >
-                    <span className="text-ink-mute font-mono tabular-nums w-6">
-                      {i + 1}.
-                    </span>
-                    <span className="w-20 shrink-0 text-ink-soft">
-                      {s.player === 1 ? 'You' : 'Opponent'}
-                    </span>
-                    <span className="w-20 capitalize">{s.stroke}</span>
-                    <button
-                      type="button"
-                      className="cc-ts-chip cc-ts-neutral"
-                      onClick={() => seekToFrame(s.frame)}
-                    >
-                      <span
-                        className="font-mono text-[0.82rem] tabular-nums"
-                        style={{ fontFeatureSettings: '"tnum"' }}
-                      >
-                        {fmtTs(s.time_s)}
-                      </span>
-                    </button>
-                    {s.bounce_x !== null && s.bounce_y !== null && (
-                      <span className="text-ink-mute text-[0.88rem]">
-                        bounce {s.in ? 'in' : 'out'}
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ol>
-            </div>
-          );
-        })()}
+                    {fmtTs(s.time_s)}
+                  </span>
+                </button>
+                {s.bounce_x !== null && s.bounce_y !== null && (
+                  <span className="text-ink-mute text-[0.88rem]">
+                    bounce {s.in ? 'in' : 'out'}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
     </div>
   );
 }

@@ -232,4 +232,4 @@ export const checks = [
   }),
   check('DET-14', 'Recording detail overflows or logs errors on a supported viewport.', 'Zero overflow/errors and full-page screenshots at all four widths.', (page, r) => viewportChecks(page, r, [path])),
 ];
-export default async function (args) { await runModule(args, checks, area, { drifts }); }
+export default async function runRecordingDetailChecks(args) { await runModule(args, checks, area, { drifts }); }

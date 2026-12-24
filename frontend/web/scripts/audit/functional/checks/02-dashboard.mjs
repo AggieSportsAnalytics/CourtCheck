@@ -55,4 +55,4 @@ export const checks = [
   }),
   check('DASH-05', 'Dashboard overflows or logs errors on a supported viewport.', 'Zero horizontal overflow and console/page errors at all four widths.', (page, r) => viewportChecks(page, r, ['/'])),
 ];
-export default async function (args) { await runModule(args, checks, area, { drifts }); }
+export default async function runDashboardChecks(args) { await runModule(args, checks, area, { drifts }); }

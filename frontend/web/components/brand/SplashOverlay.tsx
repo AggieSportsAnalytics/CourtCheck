@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 type Props = {
   /**
@@ -10,18 +10,36 @@ type Props = {
   storageKey?: string
 }
 
+// Nothing to subscribe to: the splash decides once per mount (per key).
+const subscribeToNothing = () => () => {}
+
+function canPlaySplash(storageKey: string): boolean {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false
+  try {
+    return sessionStorage.getItem(storageKey) !== '1'
+  } catch {
+    return true
+  }
+}
+
 export default function SplashOverlay({ storageKey = 'ccLandingSplashSeen' }: Props) {
   const [phase, setPhase] = useState<'visible' | 'hiding' | 'hidden'>('hidden')
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const dismissedRef = useRef(false)
 
-  useEffect(() => {
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    let seen = false
-    try {
-      seen = sessionStorage.getItem(storageKey) === '1'
-    } catch {}
-    if (reduce || seen) {
+  // Decide during the first client render (null on the server and while
+  // hydrating) so the overlay commits together with the page.
+  const canPlay = useSyncExternalStore(subscribeToNothing, () => canPlaySplash(storageKey), () => null)
+  const [decision, setDecision] = useState<{ key: string; play: boolean } | null>(null)
+  if (canPlay !== null && decision?.key !== storageKey) {
+    setDecision({ key: storageKey, play: canPlay })
+    if (canPlay) setPhase('visible')
+  }
+  const playing = decision?.key === storageKey && decision.play
+
+  // Layout effect so the scroll lock lands in the same paint as the overlay.
+  useLayoutEffect(() => {
+    if (!playing) {
       // Defensive: in case a prior render left the lock class on body.
       document.body.classList.remove('splash-locked')
       return
@@ -31,7 +49,6 @@ export default function SplashOverlay({ storageKey = 'ccLandingSplashSeen' }: Pr
       sessionStorage.setItem(storageKey, '1')
     } catch {}
 
-    setPhase('visible')
     document.body.classList.add('splash-locked')
 
     const v = videoRef.current
@@ -44,7 +61,7 @@ export default function SplashOverlay({ storageKey = 'ccLandingSplashSeen' }: Pr
     return () => {
       document.body.classList.remove('splash-locked')
     }
-  }, [storageKey])
+  }, [storageKey, playing])
 
   useEffect(() => {
     if (phase !== 'visible') return
