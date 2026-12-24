@@ -101,6 +101,7 @@ Placeholders only; see [`.env.example`](.env.example). Never commit real values.
 | `MODAL_WEBHOOK_SECRET` | API route and Modal webhook (bearer secret) | Vercel; Modal secret `webhook-secret` |
 | `OPENAI_API_KEY` | Modal worker (scouting report) | Modal secret `openai-secrets` |
 | `SCOUTING_REPORT_MODEL`, `SCOUTING_REPORT_REASONING_EFFORT` | Optional model override | Modal secret `openai-secrets` |
+| `SCOUTING_REPORT_FALLBACK_MODEL`, `SCOUTING_REPORT_FALLBACK_REASONING_EFFORT` | Optional fallback-model override (empty model disables the fallback) | Modal secret `openai-secrets` |
 | `DELETE_RAW_AFTER_PROCESS` | Optional: delete the raw upload after a successful run (`1`) | Modal |
 
 The service-role key bypasses RLS: it must never appear in client code or in a
@@ -176,8 +177,12 @@ JSON schema, validates and cleans them, and stores them as numbered text that th
 recording page renders. The model is set in one place
 (`DEFAULT_SCOUTING_MODEL` in `backend/pipeline/config.py`, overridable with
 `SCOUTING_REPORT_MODEL`). Requests time out after 40 s with SDK retries for rate
-limits and server errors; a failed report never fails the recording (the page
-shows "No report was generated"). Responses are not stored by OpenAI (`store=false`).
+limits and server errors. If the primary model still gives no report (retired or
+inaccessible model, rejected parameter, outage, invalid output after one re-ask),
+the fallback model (`gpt-6-luna`, `SCOUTING_REPORT_FALLBACK_MODEL`) is asked once,
+and the log names the model that wrote the report. A failed report never fails the
+recording (the page shows "No report was generated"). Responses are not stored by
+OpenAI (`store=false`).
 
 The model was chosen by comparing candidates on production recordings and edge
 cases ([`docs/2026-12-23-scouting-model-evaluation.md`](docs/2026-12-23-scouting-model-evaluation.md));

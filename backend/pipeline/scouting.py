@@ -5,7 +5,8 @@ which is validated and rendered into the numbered-section text that
 matches.scouting_report has always stored ("1) Match Snapshot\\n..."), so every
 stored report — old or new — has the same shape and the recording page needs no
 change. Model and limits come from ScoutingModelConfig in
-backend/pipeline/config.py; nothing else in the codebase names a model.
+backend/pipeline/config.py; nothing else in the codebase names a model. If the
+primary model gives no report, the configured fallback model is asked once.
 
 generate_scouting_report() never raises: on any failure it returns None and the
 recording page shows its explicit "no report" state.
@@ -256,6 +257,8 @@ class ScoutingReportResult:
     reasoning_tokens: int = 0
     attempts: int = 0
     error: str | None = None
+    # The model id the API reports having served (may be a dated snapshot).
+    response_model: str | None = None
 
 
 def _usage(response: Any, result: ScoutingReportResult) -> None:
@@ -268,6 +271,15 @@ def _usage(response: Any, result: ScoutingReportResult) -> None:
     out_details = getattr(usage, "output_tokens_details", None)
     result.cached_input_tokens += getattr(in_details, "cached_tokens", 0) or 0
     result.reasoning_tokens += getattr(out_details, "reasoning_tokens", 0) or 0
+
+
+def _refusal(response: Any) -> str | None:
+    """The model's refusal message, when it declined instead of filling the schema."""
+    for item in getattr(response, "output", None) or []:
+        for part in getattr(item, "content", None) or []:
+            if getattr(part, "type", None) == "refusal":
+                return getattr(part, "refusal", None) or "no message"
+    return None
 
 
 def request_scouting_report(
@@ -313,10 +325,14 @@ def request_scouting_report(
             result.error = f"{type(exc).__name__} from {config.model}: {exc}"
             break
         _usage(response, result)
+        result.response_model = getattr(response, "model", None)
         try:
             if getattr(response, "status", "completed") != "completed":
                 details = getattr(response, "incomplete_details", None)
                 raise InvalidReport(f"response {response.status}: {getattr(details, 'reason', details)}")
+            refusal = _refusal(response)
+            if refusal is not None:
+                raise InvalidReport(f"refused: {refusal}")
             result.sections = parse_report(response.output_text)
             result.text = render_report(result.sections)
             result.error = None
@@ -325,6 +341,39 @@ def request_scouting_report(
             result.error = f"InvalidReport: {exc}"
     result.latency_s = time.monotonic() - started
     return result
+
+
+def _ask(report_input: str, config: ScoutingModelConfig, client: Any) -> ScoutingReportResult:
+    try:
+        return request_scouting_report(report_input, config, client)
+    except Exception as exc:  # unexpected; recorded so the other model can still answer
+        return ScoutingReportResult(text=None, sections=None, model=config.model,
+                                    reasoning_effort=config.reasoning_effort, error=f"{type(exc).__name__}: {exc}")
+
+
+def request_with_fallback(
+    report_input: str,
+    config: ScoutingModelConfig | None = None,
+    client: Any = None,
+) -> list[ScoutingReportResult]:
+    """Ask the primary model and, if it gives no report, the fallback model once.
+
+    request_scouting_report gives up only after the SDK retries (timeouts,
+    connection errors, 429, 5xx), after the re-ask for invalid output, or on an
+    error retrying cannot fix (retired or inaccessible model, rejected
+    parameter), so every failure it returns is one the fallback should handle.
+    Returns one result per model asked; the last one is final.
+    """
+    import openai
+
+    config = config or ScoutingModelConfig()
+    if client is None:
+        client = openai.OpenAI(timeout=config.request_timeout_sec, max_retries=config.sdk_max_retries)
+    results = [_ask(report_input, config, client)]
+    fallback = config.fallback()
+    if results[0].text is None and fallback is not None:
+        results.append(_ask(report_input, fallback, client))
+    return results
 
 
 def generate_scouting_report(
@@ -344,20 +393,27 @@ def generate_scouting_report(
     try:
         report_input = build_report_input(stats, fps, num_frames, position_summary,
                                           net_approach_summary, error_summary, rally_summary, shots)
-        result = request_scouting_report(report_input, config, client)
+        results = request_with_fallback(report_input, config, client)
     except Exception as exc:  # never fail a processed recording over its report
         print(f"[SCOUTING] Report generation failed: {type(exc).__name__}: {exc}", flush=True)
         return None
-    print(
-        f"[SCOUTING] model={result.model} effort={result.reasoning_effort} ok={result.text is not None} "
-        f"attempts={result.attempts} latency={result.latency_s:.1f}s tokens in={result.input_tokens} "
-        f"(cached {result.cached_input_tokens}) out={result.output_tokens} (reasoning {result.reasoning_tokens})",
-        flush=True,
-    )
-    if result.text is None:
-        print(f"[SCOUTING] No report: {result.error}", flush=True)
+    for result in results:
+        print(
+            f"[SCOUTING] model={result.model} effort={result.reasoning_effort} ok={result.text is not None} "
+            f"served_by={result.response_model} attempts={result.attempts} latency={result.latency_s:.1f}s "
+            f"tokens in={result.input_tokens} (cached {result.cached_input_tokens}) out={result.output_tokens} "
+            f"(reasoning {result.reasoning_tokens})",
+            flush=True,
+        )
+        if result.text is None:
+            print(f"[SCOUTING] No report from {result.model}: {result.error}", flush=True)
+    final = results[-1]
+    if final.text is None:
+        print("[SCOUTING] No report", flush=True)
         return None
-    unexpected = numbers_not_in_input(result.text, report_input)
+    fallback_note = f" (fallback; {results[0].model} gave no report)" if len(results) > 1 else ""
+    print(f"[SCOUTING] Report written by {final.model}{fallback_note}", flush=True)
+    unexpected = numbers_not_in_input(final.text, report_input)
     if unexpected:
         print(f"[SCOUTING] Report cites numbers not in the data: {unexpected}", flush=True)
-    return result.text
+    return final.text
