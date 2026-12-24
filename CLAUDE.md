@@ -209,7 +209,7 @@ add a migration, run `supabase/tests/run_db_tests.sh`, and check the remote with
 
 **Storage Buckets**:
 - `raw-videos` - Uploaded input videos
-- `results` - Processed output videos and heatmap PNGs (stored as `{match_id}/processed.mp4`, `{match_id}/bounce_heatmap.png`, `{match_id}/player_heatmap.png`)
+- `results` - Processed output videos and heatmap PNGs, one folder per processing run: `{match_id}/runs/{attempt_id}/processed.mp4`, `bounce_heatmap.png`, `player_heatmap.png`, `player_shot_map.png` (recordings completed before 2026-12-24 keep `{match_id}/processed.mp4` etc. until reprocessed). Upload, completion, and cleanup go through `backend/pipeline/publish.py`; never write fixed per-recording keys.
 
 ## Common Patterns
 
