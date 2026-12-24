@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase/server';
+import { removeRecordingFiles } from '@/lib/storage/recordingFiles';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { checkRateLimit, rateLimitResponse, clientIp } from '@/lib/ratelimit';
@@ -212,27 +213,11 @@ export async function DELETE(
       return NextResponse.json({ error: 'Failed to delete player' }, { status: 500 });
     }
 
-    // Rows are gone — clean up storage. Non-blocking: log but don't fail the
-    // request, since the DB (source of truth) is already consistent.
-    const matches = (deleted ?? []) as {
-      input_path: string | null;
-      results_path: string | null;
-      bounce_heatmap_path: string | null;
-      player_heatmap_path: string | null;
-      player_shot_map_path: string | null;
-    }[];
-    const rawPaths = matches.map((m) => m.input_path).filter(Boolean) as string[];
-    if (rawPaths.length > 0) {
-      const { error: rawError } = await supabaseAdmin.storage.from('raw-videos').remove(rawPaths);
-      if (rawError) console.error('Storage cleanup error (raw-videos):', rawError);
-    }
-    const resultsPaths = matches
-      .flatMap((m) => [m.results_path, m.bounce_heatmap_path, m.player_heatmap_path, m.player_shot_map_path])
-      .filter(Boolean) as string[];
-    if (resultsPaths.length > 0) {
-      const { error: resultsError } = await supabaseAdmin.storage.from('results').remove(resultsPaths);
-      if (resultsError) console.error('Storage cleanup error (results):', resultsError);
-    }
+    // Rows are gone — remove every file those recordings owned (uploads and all
+    // processing runs' results). Non-blocking: log but don't fail the request,
+    // since the DB (source of truth) is already consistent.
+    const matches = (deleted ?? []) as { match_id: string }[];
+    await removeRecordingFiles(supabaseAdmin, matches.map((m) => m.match_id));
 
     return new NextResponse(null, { status: 204 });
   } catch (e) {

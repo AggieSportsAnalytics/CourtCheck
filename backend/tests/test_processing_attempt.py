@@ -134,6 +134,20 @@ def test_update_metadata_is_scoped_to_the_attempt():
     ]
 
 
+def test_artifact_paths_reads_the_rows_storage_keys():
+    db = FakeDb(row={"results_path": "match-1/runs/a/processed.mp4", "bounce_heatmap_path": None,
+                     "player_heatmap_path": "match-1/player_heatmap.png", "player_shot_map_path": None})
+    assert _attempt(db).artifact_paths() == {"match-1/runs/a/processed.mp4", "match-1/player_heatmap.png"}
+    assert db.table_calls[0] == [
+        ("select", "results_path, bounce_heatmap_path, player_heatmap_path, player_shot_map_path"),
+        ("eq", "id", "match-1"),
+    ]
+
+
+def test_artifact_paths_is_empty_when_the_recording_was_deleted():
+    assert _attempt(FakeDb(row=None)).artifact_paths() == set()
+
+
 def test_json_safe_handles_nested_numpy_and_non_finite_values():
     value = {"a": np.array([1.5, np.nan]), "b": (np.int32(3), math.inf), "c": {"d": np.bool_(True)}, "e": "text"}
     assert json_safe(value) == {"a": [1.5, None], "b": [3, None], "c": {"d": True}, "e": "text"}

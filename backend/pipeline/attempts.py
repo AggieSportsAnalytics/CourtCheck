@@ -15,6 +15,8 @@ import math
 import time
 from typing import Any, Callable
 
+from backend.pipeline.artifacts import ARTIFACT_COLUMNS, referenced_paths
+
 COMPLETE_ATTEMPTS = 3
 
 
@@ -97,6 +99,20 @@ class ProcessingAttempt:
         )
         data = getattr(row, "data", None) or {}
         return data.get("status") == "done" and data.get("processing_attempt_id") == self.attempt_id
+
+    def artifact_paths(self) -> set[str]:
+        """Storage keys the recording row references now (empty if the row is gone).
+
+        Clean-up uses this so it never deletes a file the row points at.
+        """
+        row = (
+            self.supabase.table("matches")
+            .select(", ".join(ARTIFACT_COLUMNS))
+            .eq("id", self.match_id)
+            .maybe_single()
+            .execute()
+        )
+        return referenced_paths(getattr(row, "data", None))
 
     def fail(self, error: str) -> bool:
         """Mark the recording failed with a coach-readable error, if this attempt is still current."""

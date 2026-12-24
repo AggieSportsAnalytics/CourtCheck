@@ -26,6 +26,17 @@ Storage buckets: `raw-videos` (private, 2 GiB, video MIME types), `results`
 Every `matches` artifact path must start with the row's own id
 (`<match id>/...`); a CHECK constraint enforces it.
 
+Each processing run writes its results only to its own folder,
+`results/<match id>/runs/<processing attempt id>/` (`processed.mp4` and the
+heatmap PNGs), and `complete_match_processing` rejects result paths outside
+the completing attempt's folder, so a run superseded while uploading can never
+overwrite or replace the files of the run that took its place. Recordings
+completed before 2026-12-24 keep their `<match id>/<file>` keys until they are
+reprocessed. A completed run deletes the files of the run it replaced; a failed
+or superseded run deletes its own folder; deleting a recording deletes its
+whole folder in both buckets; `python -m backend.tools.cleanup_storage --safe`
+sweeps anything left behind (see `backend/pipeline/artifacts.py`).
+
 ### Processing state machine
 
 ```
@@ -78,6 +89,7 @@ The 2026-12-23 migrations (see `docs/2026-12-23-technical-audit.md`):
 | `20261223000000_matches_integrity.sql` | Converges `matches` to one definition on any history: missing columns (`camera_id`, `camera_match`, `updated_at`), `notes` → `jsonb` (lossless), status/progress/path CHECKs, NOT NULLs, explicit deletion rules (`player_id` ON DELETE SET NULL; account deletion removes recordings, as it already did players), owner-only RLS, list index, and an audit trigger that ignores progress-only updates. Saves every replaced object to `courtcheck_private.migration_backup`. |
 | `20261223000001_processing_attempts.sql` | Attempt columns and the guarded state-transition functions above, plus `delete_player` (player and recordings in one transaction). |
 | `20261223000002_maintenance.sql` | `run_courtcheck_maintenance()` (reaper, 24 h pending expiry, rate-limit pruning) scheduled every 15 minutes with `pg_cron`; opt-in `purge_audit_telemetry_noise()`. |
+| `20261224000000_processing_run_storage.sql` | `complete_match_processing` accepts only result paths inside the completing attempt's folder (`<match id>/runs/<attempt id>/<file>`), closing the upload race left open on 2026-12-23. Function-only; no data touched. |
 
 ## Applying the 2026-12-23 migrations to production
 
@@ -100,7 +112,7 @@ are applied.
 3. **Apply** in the SQL editor, one file at a time, in this order:
    `20260401000000_baseline_matches.sql` (a no-op on production),
    `20261223000000_matches_integrity.sql`, `20261223000001_processing_attempts.sql`,
-   `20261223000002_maintenance.sql`. `20260914000000_add_camera_id.sql` does not
+   `20261223000002_maintenance.sql`, `20261224000000_processing_run_storage.sql`. `20260914000000_add_camera_id.sql` does not
    need to be applied separately; the integrity migration adds those columns.
    The integrity migration prints a NOTICE for each `matches` policy it replaces.
 4. **Verify:** `python -m backend.tools.check_schema` prints "Schema matches what
@@ -121,7 +133,8 @@ counts audit rows that only record progress ticks (7,402 of 8,663 on
 ### Rollback
 
 Revert the Vercel and Modal deployments first (the new code calls the new
-functions), then run `rollback/20261223000002_maintenance.down.sql`,
+functions), then run `rollback/20261224000000_processing_run_storage.down.sql`,
+`rollback/20261223000002_maintenance.down.sql`,
 `rollback/20261223000001_processing_attempts.down.sql`, and
 `rollback/20261223000000_matches_integrity.down.sql`, in that order. The
 integrity rollback restores the exact prior foreign keys, policies, constraints,
