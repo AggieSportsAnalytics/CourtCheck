@@ -45,6 +45,8 @@ This is a full-stack monorepo with two main components:
 - `backend/pipeline/` - Pipeline orchestration:
   - `run.py` - Main pipeline execution
   - `attempts.py` - All database writes for one processing attempt (guarded by the attempt id)
+  - `artifacts.py` - Per-run Storage layout (`results/<match id>/runs/<attempt id>/`) and clean-up of replaced files
+  - `publish.py` - Uploads a run's files into its own folder, then completes the recording in one guarded call
   - `scouting.py` - AI scouting report (Responses API, Structured Outputs)
   - `storage.py` - Supabase integration, video upload/download, ffmpeg streamable conversion
   - `config.py` - Configuration, including the only place the scouting-report model is named
@@ -104,6 +106,15 @@ modal deploy backend/app.py
 modal run backend/app.py --video /path/to/video.mp4
 ```
 
+**Check a deploy candidate on a Modal A10G** (production image, no deploy, no database writes):
+```bash
+modal run backend/tools/gpu_smoke.py --video /path/to/clip.mp4
+```
+
+**Run the whole app locally** (`supabase start`, `python -m backend.tools.local_worker`, Next.js against
+the local stack; the worker refuses hosted projects): see README "Local development setup" and
+`frontend/web/scripts/e2e/README.md` (end-to-end suite).
+
 **Tests**:
 ```bash
 python -m pytest backend/tests -q
@@ -141,7 +152,7 @@ npm start
 ```bash
 cd frontend/web
 npm run typecheck   # tsc --noEmit
-npm test            # node --test (scouting-report parser)
+npm test            # node --test (lib/**/*.test.mjs)
 npm run lint        # ESLint (0 errors; CI gates on it)
 ```
 
