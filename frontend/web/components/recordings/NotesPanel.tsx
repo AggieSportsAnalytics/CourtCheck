@@ -16,6 +16,8 @@ function fmtTs(sec: number): string {
 
 type Props = {
   videoRef: RefObject<HTMLVideoElement | null>;
+  /** Whether the video that `videoRef` points at is rendered. */
+  hasVideo: boolean;
   notes: TimedNote[];
   onAdd: (note: TimedNote) => void;
   onDelete: (originalIdx: number) => void;
@@ -32,6 +34,7 @@ type Props = {
  */
 export default function NotesPanel({
   videoRef,
+  hasVideo,
   notes,
   onAdd,
   onDelete,
@@ -142,7 +145,7 @@ export default function NotesPanel({
           <button
             type="button"
             onClick={handleAdd}
-            disabled={!draft.trim() || !videoRef.current}
+            disabled={!draft.trim() || !hasVideo}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ink text-cream font-medium text-[0.86rem] hover:-translate-y-px disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:translate-y-0"
             style={{ transition: 'opacity var(--duration-quick) var(--ease-out), transform var(--duration-quick) var(--ease-spring)' }}
           >

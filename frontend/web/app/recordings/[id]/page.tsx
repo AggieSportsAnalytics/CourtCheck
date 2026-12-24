@@ -2,7 +2,7 @@
 
 import { Prose } from '@/components/ui/display';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import NotesPanel, { TimedNote } from '@/components/recordings/NotesPanel';
@@ -113,7 +113,6 @@ export default function RecordingDetailPage() {
   const savingNotesRef = useRef(false);
   const pendingNotesRef = useRef<{ id: string; notes: TimedNote[] } | null>(null);
   const notesRequestRef = useRef<Promise<void>>(Promise.resolve());
-  const flushNotesRef = useRef<() => void>(() => {});
   const notesUnmountedRef = useRef(false);
   const [favoriteError, setFavoriteError] = useState<string | null>(null);
   const [favoriting, setFavoriting] = useState(false);
@@ -319,14 +318,14 @@ export default function RecordingDetailPage() {
     if (keepalive) void request();
     else notesRequestRef.current = notesRequestRef.current.then(request);
   }, []);
-  flushNotesRef.current = () => persistNotes(true);
+  const flushNotes = useEffectEvent(() => persistNotes(true));
 
   useEffect(() => {
     notesUnmountedRef.current = false;
     return () => {
       notesUnmountedRef.current = true;
       if (notesTimeoutRef.current) clearTimeout(notesTimeoutRef.current);
-      flushNotesRef.current();
+      flushNotes();
     };
   }, []);
 
@@ -493,6 +492,8 @@ export default function RecordingDetailPage() {
   }
 
   // ── Done ──
+  // VideoPlayer, which fills videoRef, renders exactly when there's a URL.
+  const hasVideo = Boolean(recording.videoUrl);
   const { player, opponent } = parsePlayers(recording.name);
   const durationSec =
     recording.fps && recording.numFrames
@@ -773,6 +774,7 @@ export default function RecordingDetailPage() {
 
         <NotesPanel
           videoRef={videoRef}
+          hasVideo={hasVideo}
           notes={notes}
           onAdd={handleAddNote}
           onDelete={handleDeleteNote}
@@ -805,6 +807,7 @@ export default function RecordingDetailPage() {
         playerId={recording.playerId}
         fps={recording.fps}
         videoRef={videoRef}
+        hasVideo={hasVideo}
       />
 
       {/* (Shot mix + accuracy live inline in the Shot Map rail above —

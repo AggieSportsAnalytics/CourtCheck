@@ -43,6 +43,8 @@ type Props = {
   /** Optional. When provided, clicking a bounce on the shot map opens a
    *  side-panel and "Play from here" seeks the video. */
   videoRef?: RefObject<HTMLVideoElement | null>;
+  /** Whether the video that `videoRef` points at is rendered. */
+  hasVideo?: boolean;
 };
 
 const MODES: { key: VizMode; label: string }[] = [
@@ -152,7 +154,7 @@ function buildSpacingShots(shots: ApiShot[]): SpacingShot[] {
   return out;
 }
 
-export default function VizPanel({ shots = [], coverageGrid, positionSummary, handedness, playerId, fps, videoRef }: Props) {
+export default function VizPanel({ shots = [], coverageGrid, positionSummary, handedness, playerId, fps, videoRef, hasVideo = false }: Props) {
   const [mode, setMode] = useState<VizMode>('shotMap');
   const [shotFilter, setShotFilter] = useState<StrokeKey | null>(null);
   const [spacingFilter, setSpacingFilter] = useState<StrokeKey | null>(null);
@@ -402,6 +404,7 @@ export default function VizPanel({ shots = [], coverageGrid, positionSummary, ha
                 shot={selectedShot}
                 onClose={() => setSelectedShot(null)}
                 videoRef={videoRef}
+                hasVideo={hasVideo}
                 fps={fps}
               />
             </>
@@ -622,11 +625,13 @@ function BouncePanel({
   shot,
   onClose,
   videoRef,
+  hasVideo,
   fps,
 }: {
   shot: ShotDot | null;
   onClose: () => void;
   videoRef?: RefObject<HTMLVideoElement | null>;
+  hasVideo: boolean;
   fps?: number | null;
 }) {
   useEffect(() => {
@@ -742,7 +747,7 @@ function BouncePanel({
       <button
         type="button"
         onClick={playFromHere}
-        disabled={!videoRef?.current}
+        disabled={!videoRef || !hasVideo}
         className="inline-flex items-center justify-center gap-2 rounded-full bg-ink text-cream px-4 py-2 text-[0.95rem] font-medium transition-transform duration-150 ease-out hover:-translate-y-px disabled:opacity-50 disabled:cursor-not-allowed"
       >
         <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden>

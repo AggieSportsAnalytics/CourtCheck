@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 // Hard cap on video duration. Modal's HTTP timeout on the pipeline endpoint is
 // 30 min; 15 min leaves headroom for processing + buffer for tracker slowdowns
@@ -104,7 +104,9 @@ export function useVideoUpload(
   const pollAbortRef = useRef<AbortController | null>(null);
   const xhrRef = useRef<XMLHttpRequest | null>(null);
   const onCompleteRef = useRef(onUploadComplete);
-  onCompleteRef.current = onUploadComplete;
+  useLayoutEffect(() => {
+    onCompleteRef.current = onUploadComplete;
+  }, [onUploadComplete]);
 
   useEffect(() => {
     return () => {
