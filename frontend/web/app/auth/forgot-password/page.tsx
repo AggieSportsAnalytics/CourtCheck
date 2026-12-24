@@ -129,7 +129,7 @@ export default function ForgotPasswordPage() {
               Reset your password.
             </AuthTitle>
             <AuthSub className="text-center">
-              Enter your account email. We'll send a reset link.
+              Enter your account email. We&apos;ll send a reset link.
             </AuthSub>
 
             <form onSubmit={handleSubmit} className="grid gap-3.5 mb-4">

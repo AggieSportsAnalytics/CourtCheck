@@ -101,7 +101,7 @@ export default function NotesPanel({
           <span className="font-mono text-[0.82rem] uppercase tracking-[0.12em] text-ink-mute">
             {saving ? 'Saving' : error ? (
               <span className="text-clay" role="alert">
-                Couldn't save. <button type="button" onClick={onRetry} className="underline cursor-pointer">Retry</button>
+                Couldn&apos;t save. <button type="button" onClick={onRetry} className="underline cursor-pointer">Retry</button>
               </span>
             ) : 'Saved'} ·{' '}
             <span
