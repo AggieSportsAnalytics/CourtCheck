@@ -8,9 +8,10 @@
 #            (harness/prod_replica_base.sql) plus the legacy migrations production
 #            received (all except 20260914000000_add_camera_id.sql), seeded BEFORE
 #            the 2026-12-23 migrations run
-# Then: assertions on both, schema convergence (replica == fresh), idempotent
-# re-apply, concurrent claims, delete-vs-upload locking, rollback to the exact
-# pre-migration schema, and re-apply after rollback.
+# Then: assertions on both, schema convergence (replica == fresh), unchanged
+# foreign keys and account-deletion behaviour, preserved audit history,
+# idempotent re-apply, concurrent claims, delete-vs-upload locking, rollback to
+# the exact pre-migration schema, and re-apply after rollback.
 #
 # Local: needs PostgreSQL 15+ (initdb, pg_ctl, psql, createdb) on PATH and starts a
 # throwaway server in a temp dir. CI: set PGHOST/PGPORT/PGUSER/PGPASSWORD for a
@@ -69,6 +70,17 @@ same() {
   fi
   echo "ok: $3"
 }
+foreign_keys() {
+  run -d "$1" -Atc "SELECT conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid)
+                      FROM pg_constraint WHERE contype = 'f'
+                       AND conrelid IN ('public.matches'::regclass, 'public.players'::regclass)
+                     ORDER BY 1" >"$WORK/$2"
+}
+# Every audit row up to id $2, byte for byte.
+audit_history() {
+  echo "SELECT count(*) || ' rows, md5 ' || md5(string_agg(row(a.*)::text, ',' ORDER BY a.id))
+          FROM public.audit_log a WHERE a.id <= $1"
+}
 assertions() {
   local out="$WORK/assertions_$2.log"
   if ! PGOPTIONS="-c client_min_messages=notice" run -d "$1" -v scenario="$2" \
@@ -89,6 +101,9 @@ apply cc_fresh "$MIGRATIONS"/*.sql
 run -d cc_fresh -f "$TESTS/seed.sql"
 assertions cc_fresh fresh
 fingerprint cc_fresh "" fresh.txt
+run -d cc_fresh -f "$ROOT/supabase/ops/inspect_production.sql" >"$WORK/inspect_fresh.txt"
+grep -q 'per-run paths enforced=true' "$WORK/inspect_fresh.txt"
+echo "ok: supabase/ops/inspect_production.sql runs on the migrated schema"
 
 step "fresh: re-applying the 2026-12-23 and later migrations changes nothing"
 apply cc_fresh "${new_migrations[@]}"
@@ -110,10 +125,26 @@ done
 apply cc_replica "${legacy[@]}"
 run -d cc_replica -f "$TESTS/seed.sql"
 fingerprint cc_replica "camera_id,camera_match" replica_before.txt
+foreign_keys cc_replica fks_before.txt
+run -d cc_replica -f "$ROOT/supabase/ops/inspect_production.sql" >/dev/null
+echo "ok: supabase/ops/inspect_production.sql runs on production's pre-migration schema"
+run -d cc_replica -f "$TESTS/harness/account_deletion_probe.sql" >"$WORK/deletion_before.txt"
+audit_max=$(run -d cc_replica -Atc "SELECT max(id) FROM public.audit_log")
+run -d cc_replica -Atc "$(audit_history "$audit_max")" >"$WORK/audit_before.txt"
 apply cc_replica "$MIGRATIONS/$BASELINE" "${new_migrations[@]}"
 assertions cc_replica replica
 fingerprint cc_replica "" replica_after.txt
 same fresh.txt replica_after.txt "production replica converges to the fresh schema"
+
+step "replica: account deletion and audit history are untouched by the migrations"
+foreign_keys cc_replica fks_after.txt
+same fks_before.txt fks_after.txt "foreign keys on matches and players unchanged"
+run -d cc_replica -f "$TESTS/harness/account_deletion_probe.sql" >"$WORK/deletion_after.txt"
+same deletion_before.txt deletion_after.txt "deleting an account does exactly what it did before"
+sed 's/^/     /' "$WORK/deletion_after.txt"
+run -d cc_replica -qAt -c "BEGIN" -c "SELECT public.run_courtcheck_maintenance()" \
+  -c "$(audit_history "$audit_max")" -c "ROLLBACK" | tail -1 >"$WORK/audit_after.txt"
+same audit_before.txt audit_after.txt "every pre-existing audit row kept, also after a maintenance run"
 
 step "concurrency: 8 simultaneous claims on one recording"
 for i in $(seq 1 8); do

@@ -37,17 +37,15 @@ BEGIN
            AND attname IN ('status', 'progress', 'user_id', 'created_at', 'updated_at')),
          'status/progress/user_id/created_at/updated_at must be NOT NULL';
 
-  ASSERT (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'matches_user_id_fkey')
-         = 'FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE', 'matches.user_id FK';
-  ASSERT (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'matches_player_id_fkey')
-         LIKE 'FOREIGN KEY (player_id) REFERENCES %players(id) ON DELETE SET NULL', 'matches.player_id FK';
-  ASSERT (SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.matches'::regclass AND contype = 'f') = 2,
-         'matches must have exactly two foreign keys';
+  -- Foreign keys exactly as the legacy migrations left them: the migrations do
+  -- not change what deleting an account does (policy deferred).
+  ASSERT (SELECT array_agg(pg_get_constraintdef(oid)) FROM pg_constraint
+           WHERE conrelid = 'public.matches'::regclass AND contype = 'f')::text
+         LIKE '{"FOREIGN KEY (player_id) REFERENCES %players(id)"}', 'matches: only the player_id FK, no ON DELETE rule';
   ASSERT (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'players_user_id_fkey')
-         LIKE '%ON DELETE CASCADE', 'players.user_id FK';
+         LIKE '%ON DELETE CASCADE', 'players.user_id FK (20260910)';
   ASSERT (SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.matches'::regclass AND convalidated
-           AND conname IN ('matches_status_check', 'matches_progress_range', 'matches_artifact_paths_scoped',
-                           'matches_user_id_fkey', 'matches_player_id_fkey')) = 5,
+           AND conname IN ('matches_status_check', 'matches_progress_range', 'matches_artifact_paths_scoped')) = 3,
          'constraints must exist and be validated';
 
   ASSERT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.matches'::regclass), 'RLS must be on';
@@ -58,7 +56,7 @@ BEGIN
   ASSERT NOT has_function_privilege('authenticated', 'public.complete_match_processing(uuid, uuid, jsonb)', 'EXECUTE'), 'auth complete';
   ASSERT NOT has_function_privilege('authenticated', 'public.delete_player(uuid, uuid)', 'EXECUTE'), 'auth delete_player';
   ASSERT NOT has_function_privilege('authenticated', 'public.run_courtcheck_maintenance()', 'EXECUTE'), 'auth maintenance';
-  ASSERT NOT has_function_privilege('service_role', 'public.purge_audit_telemetry_noise(boolean)', 'EXECUTE'), 'purge is admin-only';
+  ASSERT to_regprocedure('public.purge_audit_telemetry_noise(boolean)') IS NULL, 'no function deletes audit rows';
   ASSERT has_function_privilege('service_role', 'public.claim_match_processing(uuid, uuid)', 'EXECUTE'), 'service claim';
   ASSERT has_function_privilege('service_role', 'public.report_match_progress(uuid, uuid, real, text)', 'EXECUTE'), 'service progress';
   RAISE NOTICE 'ok T1 schema shape';
@@ -113,11 +111,6 @@ BEGIN
     INSERT INTO public.matches (id, user_id) VALUES (v_id, NULL);
     RAISE EXCEPTION 'user_id NOT NULL missing';
   EXCEPTION WHEN not_null_violation THEN NULL;
-  END;
-  BEGIN
-    INSERT INTO public.matches (id, user_id) VALUES (v_id, gen_random_uuid());
-    RAISE EXCEPTION 'user_id FK missing';
-  EXCEPTION WHEN foreign_key_violation THEN NULL;
   END;
   -- defaults fill a minimal row
   INSERT INTO public.matches (user_id, input_path, id) VALUES (c_user, v_id || '/ok.mp4', v_id);
@@ -409,16 +402,15 @@ ROLLBACK;
 BEGIN;
 DO $$
 BEGIN
-  -- Deleting a player outside the API unlinks recordings instead of failing.
-  DELETE FROM public.players WHERE id = '20000000-0000-4000-8000-0000000000b1';
-  ASSERT (SELECT player_id FROM public.matches WHERE id = '30000000-0000-4000-8000-000000000009') IS NULL,
-         'player delete sets recording.player_id NULL';
-  -- Deleting an account removes its players and recordings (previously blocked
-  -- by the player_id FK or left orphaned rows).
-  DELETE FROM auth.users WHERE id = 'cccccccc-0000-4000-8000-000000000003';
-  ASSERT NOT EXISTS (SELECT 1 FROM public.matches WHERE user_id = 'cccccccc-0000-4000-8000-000000000003'), 'recordings cascade';
-  ASSERT NOT EXISTS (SELECT 1 FROM public.players WHERE user_id = 'cccccccc-0000-4000-8000-000000000003'), 'players cascade';
-  RAISE NOTICE 'ok T7 foreign-key deletion rules';
+  -- Foreign keys are unchanged (account-deletion policy deferred; run_db_tests.sh
+  -- compares account deletion before and after the migrations). A player that
+  -- recordings still reference cannot be deleted outside delete_player().
+  BEGIN
+    DELETE FROM public.players WHERE id = '20000000-0000-4000-8000-0000000000b1';
+    RAISE EXCEPTION 'deleting a referenced player outside delete_player() must still fail';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+  RAISE NOTICE 'ok T7 foreign keys unchanged';
 END
 $$;
 ROLLBACK;
@@ -430,6 +422,7 @@ BEGIN;
 DO $$
 DECLARE
   c_match CONSTANT uuid := '30000000-0000-4000-8000-000000000009';
+  c_telemetry CONSTANT text[] := ARRAY['progress', 'processing_stage', 'processing_heartbeat_at', 'updated_at'];
   v_before bigint;
   v_updated timestamptz;
 BEGIN
@@ -446,14 +439,12 @@ BEGIN
   ASSERT (SELECT count(*) FROM public.audit_log WHERE row_id = c_match::text) = v_before + 1,
          'a real change is audited';
 
-  IF current_setting('test.scenario') = 'replica' THEN
-    -- 3 progress ticks + 1 no-op written by the pre-migration trigger
-    ASSERT public.purge_audit_telemetry_noise() = 4, 'dry run counts legacy noise';
-    ASSERT public.purge_audit_telemetry_noise(true) = 4, 'purge deletes it';
-  ELSE
-    ASSERT public.purge_audit_telemetry_noise() = 0, 'fresh build logs no noise';
-  END IF;
-  ASSERT public.purge_audit_telemetry_noise() = 0, 'nothing left to purge';
+  -- 3 progress ticks + 1 no-op written by the pre-migration trigger stay, as
+  -- the 7,402 such rows in production do (kept by decision, 2026-12-24).
+  ASSERT (SELECT count(*) FROM public.audit_log a WHERE a.table_name = 'matches' AND a.op = 'UPDATE'
+           AND (a.old_row - c_telemetry) = (a.new_row - c_telemetry))
+         = CASE current_setting('test.scenario') WHEN 'replica' THEN 4 ELSE 0 END,
+         'legacy telemetry audit rows are kept; the new trigger writes none';
   ASSERT EXISTS (SELECT 1 FROM public.audit_log WHERE op = 'INSERT'), 'meaningful audit rows kept';
   RAISE NOTICE 'ok T8 audit and updated_at';
 END

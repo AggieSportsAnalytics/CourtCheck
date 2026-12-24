@@ -12,7 +12,6 @@ END
 $$;
 
 DROP FUNCTION IF EXISTS public.run_courtcheck_maintenance();
-DROP FUNCTION IF EXISTS public.purge_audit_telemetry_noise(boolean);
 
 NOTIFY pgrst, 'reload schema';
 
