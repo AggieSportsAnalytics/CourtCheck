@@ -104,6 +104,16 @@ PRAISE = ("remarkable", "impressive", "excellent", "strong", "solid", "showcasin
 CONSULTING = ("leverage", "capitalize", "enhance", "optimize", "focus on", "consider", "aim to", "strive")
 HEDGES = ("this suggests", "this indicates")
 _HEADING = re.compile(r"^\s*(?:\*\*|#+\s*)?\d\)\s.*$", re.MULTILINE)
+_PERCENT = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:%|percent\b)")
+
+
+def percentages_not_in_input(text: str, data: str) -> list[str]:
+    """Percentages the report cites that the data does not give as a percentage,
+    e.g. a count of 22 reported as "22%" (numbers_not_in_input accepts those)."""
+    def canonical(n: str) -> str:
+        return n.rstrip("0").rstrip(".") if "." in n else n
+    allowed = {canonical(n) for n in _PERCENT.findall(data)}
+    return [n for n in _PERCENT.findall(_HEADING.sub("", text)) if canonical(n) not in allowed]
 
 
 def small_sample(case: dict) -> bool:
@@ -128,6 +138,7 @@ def check(text: str | None, data: str | None, case: dict) -> dict:
         "generated": True,
         "words": len(re.findall(r"[A-Za-z']+|\d+(?:\.\d+)?", body)),
         "unsupported_numbers": numbers_not_in_input(text, data or ""),
+        "unsupported_percentages": percentages_not_in_input(text, data or ""),
         "banned_phrases": [w for w in PRAISE + CONSULTING + HEDGES if re.search(rf"\b{w}\b", lowered)],
         "em_dash": "—" in text,
         "markdown": bool(re.search(r"\*\*|^\s*[-*•]\s", text, re.MULTILINE)),

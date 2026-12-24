@@ -2,7 +2,7 @@
 `/api/trigger-process` claims a processing attempt with `claim_match_processing` and passes its id to the webhook as `attempt_id` (required). Every write the worker makes goes through `pipeline/attempts.py` and is accepted only while that attempt is the recording's current one; otherwise `report()` raises `AttemptSuperseded` and the run stops without writing. Results are written in one `complete_match_processing` call. Stale runs are failed by the database (`supabase/README.md`); `python -m backend.tools.reap_stuck_processing` inspects them.
 
 ## Scouting report
-`pipeline/scouting.py` generates the six-section report through the OpenAI Responses API with a strict JSON schema and stores it as numbered text. The model is configured only in `pipeline/config.py` (`DEFAULT_SCOUTING_MODEL`, overridable with `SCOUTING_REPORT_MODEL`); compare candidates with `eval/scouting/` before changing it.
+`pipeline/scouting.py` generates the six-section report through the OpenAI Responses API with a strict JSON schema and stores it as numbered text. The model is configured only in `pipeline/config.py` (`DEFAULT_SCOUTING_MODEL`, overridable with `SCOUTING_REPORT_MODEL`); if it gives no report, the fallback model (`DEFAULT_SCOUTING_FALLBACK_MODEL`, `SCOUTING_REPORT_FALLBACK_MODEL`; empty disables) is asked once. Compare candidates with `eval/scouting/` before changing either.
 
 ## Camera identification
 Camera selection follows: explicit config → auto-identify → filename hint → detected homography.

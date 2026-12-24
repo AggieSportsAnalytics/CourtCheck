@@ -1,6 +1,6 @@
 # Pipeline Config class to replace colab global flags
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
 # Absolute path to calibration_frames/ regardless of working directory
@@ -185,9 +185,13 @@ class PipelineConfig:
 # change DEFAULT_SCOUTING_MODEL, then re-run the comparison in
 # backend/eval/scouting/README.md before shipping. gpt-6.1-terra at "low" effort
 # was chosen on 2026-12-23 (docs/2026-12-23-scouting-model-evaluation.md);
-# gpt-6-luna at "none" is the cheaper, slightly less accurate alternative.
+# gpt-6-luna at "none" is the cheaper, slightly less accurate alternative and
+# the automatic fallback: it is asked once when the primary model gives no
+# report (docs/2026-12-24-scouting-validation.md).
 DEFAULT_SCOUTING_MODEL = "gpt-6.1-terra"
 DEFAULT_SCOUTING_REASONING_EFFORT = "low"
+DEFAULT_SCOUTING_FALLBACK_MODEL = "gpt-6-luna"
+DEFAULT_SCOUTING_FALLBACK_REASONING_EFFORT = "none"
 
 
 @dataclass(frozen=True)
@@ -200,6 +204,14 @@ class ScoutingModelConfig:
     # omits the parameter, for models without reasoning support.
     reasoning_effort: str = field(
         default_factory=lambda: os.environ.get("SCOUTING_REPORT_REASONING_EFFORT", DEFAULT_SCOUTING_REASONING_EFFORT))
+    # Asked once, with the same limits, when the primary model gives no report
+    # (model retired or not accessible, rejected parameter, outage that outlasts
+    # the SDK retries, invalid output after the re-ask). Empty disables it.
+    fallback_model: str = field(
+        default_factory=lambda: os.environ.get("SCOUTING_REPORT_FALLBACK_MODEL", DEFAULT_SCOUTING_FALLBACK_MODEL))
+    fallback_reasoning_effort: str = field(
+        default_factory=lambda: os.environ.get("SCOUTING_REPORT_FALLBACK_REASONING_EFFORT",
+                                               DEFAULT_SCOUTING_FALLBACK_REASONING_EFFORT))
     # Covers reasoning tokens plus the ~400-token JSON report.
     max_output_tokens: int = 2000
     # Per HTTP request. The SDK retries timeouts, 429s and 5xx with backoff.
@@ -207,3 +219,12 @@ class ScoutingModelConfig:
     sdk_max_retries: int = 2
     # Re-ask when the model returns an incomplete or invalid report.
     content_attempts: int = 2
+
+    def fallback(self) -> "Optional[ScoutingModelConfig]":
+        """Settings for the one fallback request, or None when the fallback is
+        disabled or would repeat the primary request."""
+        if not self.fallback_model or (self.fallback_model, self.fallback_reasoning_effort) == (
+                self.model, self.reasoning_effort):
+            return None
+        return replace(self, model=self.fallback_model, reasoning_effort=self.fallback_reasoning_effort,
+                       fallback_model="")

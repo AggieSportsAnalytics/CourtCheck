@@ -19,7 +19,9 @@ from pathlib import Path
 import modal
 
 RESULTS = Path(__file__).resolve().parent / ".cache" / "results.json"
-DEFAULT_VARIANTS = "legacy-gpt-4o-mini,gpt-4o-mini-structured,gpt-6-luna-none,gpt-6-luna-low,gpt-6.1-terra-low"
+# gpt-4o-mini shuts down on 2027-01-14, so its two variants (legacy-gpt-4o-mini,
+# gpt-4o-mini-structured) run only when passed with --variants.
+DEFAULT_VARIANTS = "gpt-6-luna-none,gpt-6-luna-low,gpt-6.1-terra-low"
 DEFAULT_JUDGED = "gpt-6-luna-none,gpt-6-luna-low,gpt-6.1-terra-low"
 
 app = modal.App("courtcheck-scouting-eval")
