@@ -1819,6 +1819,7 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
         swing_detector = SwingDetector(
             velocity_threshold=config.swing_velocity_threshold,
             ball_proximity=config.swing_ball_proximity,
+            min_gap_seconds=config.swing_min_gap_seconds,
         )
 
         stroke_mode = 'tcn' if tcn_weights_path else 'rule-based'
@@ -2068,6 +2069,7 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
                 pose_keypoints_per_frame=pose_keypoints_per_frame,
                 ball_track=ball_track,
                 player_detections=player_detections,
+                fps=fps,
             )
             # Classify each swing's stroke (stored on the event). The
             # ball-proximity gate, stroke counts, and frame_stroke_labels are

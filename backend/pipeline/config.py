@@ -139,8 +139,12 @@ class PipelineConfig:
     stroke_classifier_weights_tcn: Optional[str] = "stroke_classifier_tcn.pt"
 
     # Swing trigger thresholds for the pose-based swing detector
-    swing_velocity_threshold: float = 15.0   # pixels/frame at wrist
+    swing_velocity_threshold: float = 15.0   # wrist pixels/frame at 30 fps (rescaled for other frame rates)
     swing_ball_proximity: float = 300.0      # ball must be within N pixels of player
+    # Wrist-speed peaks of one player closer than this are one swing: backswing,
+    # contact and follow-through each peak within ~1 s, and the same player
+    # cannot strike again before the ball has crossed the net and come back.
+    swing_min_gap_seconds: float = 0.8
 
     # ========== Feature Toggles ==========
     generate_heatmaps: bool = True
