@@ -105,4 +105,4 @@ export const checks = [
     await shot(p, r, `${r.id}-staged`);
   } })),
 ];
-export default async function (args) { await runModule(args, checks, area, { drifts }); }
+export default async function runUploadValidationChecks(args) { await runModule(args, checks, area, { drifts }); }

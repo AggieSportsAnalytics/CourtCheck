@@ -117,4 +117,4 @@ export const checks = [
     });
   }, 'P2'),
 ];
-export default async function (args) { await runModule(args, checks, area, { drifts }); }
+export default async function runShellChecks(args) { await runModule(args, checks, area, { drifts }); }

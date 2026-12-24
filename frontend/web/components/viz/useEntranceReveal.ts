@@ -13,10 +13,17 @@ import { useEffect, useRef, useState } from 'react';
  */
 export function useEntranceReveal(dep?: unknown): boolean {
   const [shown, setShown] = useState(false);
+  // Functional forms so a function-valued `dep` is stored, not called.
+  const [prevDep, setPrevDep] = useState(() => dep);
   const raf2Ref = useRef<number | null>(null);
 
-  useEffect(() => {
+  // Re-arm during render so the new `dep` never commits in the shown state.
+  if (!Object.is(dep, prevDep)) {
+    setPrevDep(() => dep);
     setShown(false);
+  }
+
+  useEffect(() => {
     const raf1 = requestAnimationFrame(() => {
       raf2Ref.current = requestAnimationFrame(() => setShown(true));
     });
