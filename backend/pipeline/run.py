@@ -17,7 +17,6 @@ from backend.pipeline.attempts import AttemptSuperseded, ProcessingAttempt
 from backend.pipeline.config import PipelineConfig
 from backend.pipeline.scouting import generate_scouting_report
 from backend.pipeline.rallies import (
-    RALLY_GAP_SECONDS,
     build_rallies,
     build_rally_summary,
 )
@@ -68,22 +67,6 @@ def ensure_720p(input_path, intermediate_path, target_width=1280, target_height=
     out.release()
     print(f"Finished writing intermediate (OpenCV): {intermediate_path}")
     return intermediate_path
-
-
-def calculate_rally_count(shot_frames, fps=30.0, gap_seconds=RALLY_GAP_SECONDS):
-    """
-    Group shot frames into rallies. A gap > gap_seconds between consecutive
-    shots is treated as the start of a new rally.
-    """
-    if not shot_frames:
-        return 0
-    sorted_frames = sorted(shot_frames)
-    gap_frames = fps * gap_seconds
-    rallies = 1
-    for i in range(1, len(sorted_frames)):
-        if sorted_frames[i] - sorted_frames[i - 1] > gap_frames:
-            rallies += 1
-    return rallies
 
 
 def _interpolate_player_detections(detections: list[dict]) -> list[dict]:
@@ -2057,7 +2040,6 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
 
         shot_frames = detect_shot_frames(ball_track)
         shot_frames_set = set(shot_frames)
-        rally_count = calculate_rally_count(shot_frames, fps=fps)
 
         # ---------- Pose-based swing detection + TCN stroke classification ----------
         # New 4-class stroke counts (replaces legacy 3-class counts when TCN runs)
@@ -2387,6 +2369,9 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
             fps=fps,
         )
         rally_summary = build_rally_summary(rallies)
+        # The stored rally_count, the recording page (rally_summary.total) and
+        # the scouting report must agree, so all three come from these rallies.
+        rally_count = len(rallies)
         decisive = rally_summary["p1_wins"] + rally_summary["p2_wins"]
         print(
             f"[Rallies] {rally_summary['total']} rallies | "

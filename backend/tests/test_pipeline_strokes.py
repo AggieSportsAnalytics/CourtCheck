@@ -174,3 +174,22 @@ def test_uncalibrated_run_counts_its_swings(run_scripted):
     run = run_scripted(calibrated=False)
     assert _stroke_counts(run.report_inputs["stats"]) == (1, 1, 1)
     assert run.report_inputs["rally_summary"]["avg_length"] == 3
+
+
+def test_calibrated_run_counts_only_gated_swings(run_scripted):
+    # The frame-90 swing fires while the ball is on the far half: it is not a
+    # stroke, so it is neither counted nor part of a rally.
+    run = run_scripted(calibrated=True)
+    assert _stroke_counts(run.report_inputs["stats"]) == (1, 0, 1)
+    rallies = run.result["events"]["rallies"]
+    assert [shot["frame"] for rally in rallies for shot in rally["shots"]] == [30, 150]
+
+
+def test_rally_count_is_the_rally_summary_total(run_scripted):
+    # One rally (no 4 s gap between events). rally_count is stored next to
+    # rally_summary and both reach the scouting report, so they must agree.
+    run = run_scripted(calibrated=True)
+    total = run.result["events"]["rally_summary"]["total"]
+    assert total == 1
+    assert run.result["meta"]["rally_count"] == total
+    assert run.report_inputs["stats"]["rally_count"] == total
