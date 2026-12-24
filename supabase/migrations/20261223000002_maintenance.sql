@@ -15,8 +15,9 @@
 -- their owner. Nothing is deleted except rate-limit events older than 24 hours
 -- (the retention 20260521000000_hardening_round2.sql already specified).
 --
--- purge_audit_telemetry_noise() is NOT scheduled: deleting existing audit rows
--- is irreversible and needs an explicit decision.
+-- audit_log is never pruned. The 7,402 progress-tick rows written before
+-- 20261223000000 are kept by the owner's decision (2026-12-24); no function in
+-- this repository deletes audit rows.
 
 BEGIN;
 
@@ -36,34 +37,6 @@ $$;
 
 REVOKE EXECUTE ON FUNCTION public.run_courtcheck_maintenance() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.run_courtcheck_maintenance() TO service_role;
-
--- Audit rows written before 20261223000000 for progress ticks carry no
--- information beyond timing. Counts them by default; deletes only when asked:
---   select public.purge_audit_telemetry_noise();       -- dry run, returns count
---   select public.purge_audit_telemetry_noise(true);   -- delete
-CREATE OR REPLACE FUNCTION public.purge_audit_telemetry_noise(p_apply boolean DEFAULT false)
-RETURNS bigint
-LANGUAGE plpgsql VOLATILE SET search_path = '' AS $$
-DECLARE
-  c_telemetry CONSTANT text[] := ARRAY['progress', 'processing_stage', 'processing_heartbeat_at', 'updated_at'];
-  v_count bigint;
-BEGIN
-  IF p_apply THEN
-    DELETE FROM public.audit_log a
-     WHERE a.table_name = 'matches' AND a.op = 'UPDATE'
-       AND (a.old_row - c_telemetry) = (a.new_row - c_telemetry);
-    GET DIAGNOSTICS v_count = ROW_COUNT;
-  ELSE
-    SELECT count(*) INTO v_count
-      FROM public.audit_log a
-     WHERE a.table_name = 'matches' AND a.op = 'UPDATE'
-       AND (a.old_row - c_telemetry) = (a.new_row - c_telemetry);
-  END IF;
-  RETURN v_count;
-END
-$$;
-
-REVOKE EXECUTE ON FUNCTION public.purge_audit_telemetry_noise(boolean) FROM PUBLIC, anon, authenticated, service_role;
 
 DO $$
 BEGIN

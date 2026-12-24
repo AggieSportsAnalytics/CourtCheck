@@ -56,7 +56,7 @@ BEGIN
   ASSERT NOT has_function_privilege('authenticated', 'public.complete_match_processing(uuid, uuid, jsonb)', 'EXECUTE'), 'auth complete';
   ASSERT NOT has_function_privilege('authenticated', 'public.delete_player(uuid, uuid)', 'EXECUTE'), 'auth delete_player';
   ASSERT NOT has_function_privilege('authenticated', 'public.run_courtcheck_maintenance()', 'EXECUTE'), 'auth maintenance';
-  ASSERT NOT has_function_privilege('service_role', 'public.purge_audit_telemetry_noise(boolean)', 'EXECUTE'), 'purge is admin-only';
+  ASSERT to_regprocedure('public.purge_audit_telemetry_noise(boolean)') IS NULL, 'no function deletes audit rows';
   ASSERT has_function_privilege('service_role', 'public.claim_match_processing(uuid, uuid)', 'EXECUTE'), 'service claim';
   ASSERT has_function_privilege('service_role', 'public.report_match_progress(uuid, uuid, real, text)', 'EXECUTE'), 'service progress';
   RAISE NOTICE 'ok T1 schema shape';
@@ -422,6 +422,7 @@ BEGIN;
 DO $$
 DECLARE
   c_match CONSTANT uuid := '30000000-0000-4000-8000-000000000009';
+  c_telemetry CONSTANT text[] := ARRAY['progress', 'processing_stage', 'processing_heartbeat_at', 'updated_at'];
   v_before bigint;
   v_updated timestamptz;
 BEGIN
@@ -438,14 +439,12 @@ BEGIN
   ASSERT (SELECT count(*) FROM public.audit_log WHERE row_id = c_match::text) = v_before + 1,
          'a real change is audited';
 
-  IF current_setting('test.scenario') = 'replica' THEN
-    -- 3 progress ticks + 1 no-op written by the pre-migration trigger
-    ASSERT public.purge_audit_telemetry_noise() = 4, 'dry run counts legacy noise';
-    ASSERT public.purge_audit_telemetry_noise(true) = 4, 'purge deletes it';
-  ELSE
-    ASSERT public.purge_audit_telemetry_noise() = 0, 'fresh build logs no noise';
-  END IF;
-  ASSERT public.purge_audit_telemetry_noise() = 0, 'nothing left to purge';
+  -- 3 progress ticks + 1 no-op written by the pre-migration trigger stay, as
+  -- the 7,402 such rows in production do (kept by decision, 2026-12-24).
+  ASSERT (SELECT count(*) FROM public.audit_log a WHERE a.table_name = 'matches' AND a.op = 'UPDATE'
+           AND (a.old_row - c_telemetry) = (a.new_row - c_telemetry))
+         = CASE current_setting('test.scenario') WHEN 'replica' THEN 4 ELSE 0 END,
+         'legacy telemetry audit rows are kept; the new trigger writes none';
   ASSERT EXISTS (SELECT 1 FROM public.audit_log WHERE op = 'INSERT'), 'meaningful audit rows kept';
   RAISE NOTICE 'ok T8 audit and updated_at';
 END
