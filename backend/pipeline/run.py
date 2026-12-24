@@ -2131,8 +2131,8 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
         # so her hits are inferred from the ball — a far-side direction reversal
         # is P2 sending the ball back. These register a near-side bounce but are
         # NOT classified or labeled (too small to read the stroke).
-        # Calibrated runs only (both need homography); uncalibrated dev runs keep
-        # the raw pose swings untouched.
+        # Calibrated runs only (both need homography); uncalibrated runs keep
+        # and count the raw pose swings.
         if config.enable_stroke_recognition and swing_events:
             gate_on = calibrated_H_ref is not None
             if gate_on:
@@ -2148,22 +2148,23 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
                     ball_track, homography_matrices, court_ref, bounces_all
                 )
                 swing_events = p1_swings + p2_contacts
-
-                pose_stroke_counts = {"Forehand": 0, "Backhand": 0, "Serve/Overhead": 0}
-                frame_stroke_labels = {}
-                for ev in p1_swings:
-                    if not ev.get("contact_ok", True):
-                        continue
-                    label = ev.get("label")
-                    if not label:
-                        continue
-                    pose_stroke_counts[label] = pose_stroke_counts.get(label, 0) + 1
-                    display_end = min(total_frames - 1, int(ev["peak_frame"]) + 30)
-                    for f in range(int(ev["peak_frame"]), display_end + 1):
-                        frame_stroke_labels.setdefault(f, {})[ev["track_id"]] = label
             else:
                 for ev in swing_events:
                     ev["contact_ok"] = True
+
+            # Far-player ball contacts carry no stroke label, so only pose swings count.
+            pose_stroke_counts = {"Forehand": 0, "Backhand": 0, "Serve/Overhead": 0}
+            frame_stroke_labels = {}
+            for ev in swing_events:
+                if not ev.get("contact_ok", True):
+                    continue
+                label = ev.get("label")
+                if not label:
+                    continue
+                pose_stroke_counts[label] = pose_stroke_counts.get(label, 0) + 1
+                display_end = min(total_frames - 1, int(ev["peak_frame"]) + 30)
+                for f in range(int(ev["peak_frame"]), display_end + 1):
+                    frame_stroke_labels.setdefault(f, {})[ev["track_id"]] = label
 
         # Pre-compute the minimap bounce set BEFORE Pass 2. A bounce renders only
         # if the ball actually CROSSED THE NET to reach it (a real rally shot) —
