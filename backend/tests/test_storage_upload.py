@@ -21,14 +21,14 @@ def test_video_upload_failure_raises(monkeypatch):
     with pytest.raises(RuntimeError):
         storage.upload_results_parallel(
             local_video_path="/tmp/does_not_matter.mp4",
-            match_id="match-123",
+            storage_dir="match-123/runs/attempt-1",
         )
 
 
 def test_heatmap_failure_is_tolerated(monkeypatch, tmp_path):
     """A failed heatmap upload is non-fatal: video path returned, heatmap key None."""
     monkeypatch.setattr(
-        storage, "upload_processed_video", lambda *a, **k: "match-123/processed.mp4"
+        storage, "upload_processed_video", lambda *a, **k: "match-123/runs/attempt-1/processed.mp4"
     )
 
     def _boom(*args, **kwargs):
@@ -41,23 +41,23 @@ def test_heatmap_failure_is_tolerated(monkeypatch, tmp_path):
 
     result = storage.upload_results_parallel(
         local_video_path="/tmp/does_not_matter.mp4",
-        match_id="match-123",
+        storage_dir="match-123/runs/attempt-1",
         local_bounce_path=str(bounce),
     )
 
-    assert result["results_path"] == "match-123/processed.mp4"
+    assert result["results_path"] == "match-123/runs/attempt-1/processed.mp4"
     assert result["bounce_heatmap_path"] is None
 
 
 def test_all_uploads_succeed(monkeypatch, tmp_path):
     """Happy path: video + heatmaps all return their remote paths."""
     monkeypatch.setattr(
-        storage, "upload_processed_video", lambda *a, **k: "match-123/processed.mp4"
+        storage, "upload_processed_video", lambda *a, **k: "match-123/runs/attempt-1/processed.mp4"
     )
     monkeypatch.setattr(
         storage,
         "upload_heatmap_png",
-        lambda local_path, match_id, filename, bucket="results": f"{match_id}/{filename}",
+        lambda local_path, storage_dir, filename, bucket="results": f"{storage_dir}/{filename}",
     )
 
     bounce = tmp_path / "bounce.png"
@@ -67,14 +67,14 @@ def test_all_uploads_succeed(monkeypatch, tmp_path):
 
     result = storage.upload_results_parallel(
         local_video_path="/tmp/does_not_matter.mp4",
-        match_id="match-123",
+        storage_dir="match-123/runs/attempt-1",
         local_bounce_path=str(bounce),
         local_player_path=str(player),
     )
 
-    assert result["results_path"] == "match-123/processed.mp4"
-    assert result["bounce_heatmap_path"] == "match-123/bounce_heatmap.png"
-    assert result["player_heatmap_path"] == "match-123/player_heatmap.png"
+    assert result["results_path"] == "match-123/runs/attempt-1/processed.mp4"
+    assert result["bounce_heatmap_path"] == "match-123/runs/attempt-1/bounce_heatmap.png"
+    assert result["player_heatmap_path"] == "match-123/runs/attempt-1/player_heatmap.png"
 
 
 def test_upload_retries_transient_then_succeeds(monkeypatch):
@@ -175,9 +175,35 @@ def test_video_failure_does_not_wait_for_heatmaps(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         storage.upload_results_parallel(
             local_video_path="/tmp/x.mp4",
-            match_id="m",
+            storage_dir="m/runs/a",
             local_bounce_path=str(bounce),
         )
     elapsed = _time.monotonic() - t0
     release.set()  # unblock the lingering worker thread
     assert elapsed < 5, f"video failure waited {elapsed:.1f}s on the heatmap"
+
+
+def test_uploads_are_keyed_inside_the_run_folder(monkeypatch, tmp_path):
+    """Both uploaders write only under the folder they are given (the run's own)."""
+    video_keys, png_keys = [], []
+    monkeypatch.setattr(storage, "_upload_resumable",
+                        lambda local, bucket, remote, ctype, deadline: video_keys.append((bucket, remote)))
+
+    class _Bucket:
+        def upload(self, remote, f, file_options):
+            png_keys.append(remote)
+
+    class _Client:
+        class storage:
+            @staticmethod
+            def from_(bucket):
+                return _Bucket()
+
+    monkeypatch.setattr(storage, "get_supabase", lambda: _Client())
+    png = tmp_path / "bounce.png"
+    png.write_bytes(b"x")
+
+    assert storage.upload_processed_video("/tmp/v.mp4", "m/runs/a") == "m/runs/a/processed.mp4"
+    assert storage.upload_heatmap_png(str(png), "m/runs/a", "bounce_heatmap.png") == "m/runs/a/bounce_heatmap.png"
+    assert video_keys == [("results", "m/runs/a/processed.mp4")]
+    assert png_keys == ["m/runs/a/bounce_heatmap.png"]

@@ -15,6 +15,7 @@ from backend.vision.postprocess import detect_shot_frames
 
 from backend.pipeline.attempts import AttemptSuperseded, ProcessingAttempt
 from backend.pipeline.config import PipelineConfig
+from backend.pipeline.publish import publish_run
 from backend.pipeline.scouting import generate_scouting_report
 from backend.pipeline.rallies import (
     RALLY_GAP_SECONDS,
@@ -2472,26 +2473,26 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
 
         if not local_mode:
             update_progress(0.97, "Saving your recording")
-            upload_results = upload_results_parallel(
-                local_video_path=streamable_output,
-                match_id=match_id,
-                local_bounce_path=local_bounce_path,
-                local_player_path=local_player_path,
-                local_shot_map_path=local_shot_map_path,
-            )
-            results_path = upload_results.get("results_path")
-            if not results_path:
-                raise ProcessedVideoUploadError(PROCESSED_VIDEO_UPLOAD_ERROR)
 
-            # One statement writes every result and marks the recording done, so
-            # a row can never mix two runs or be "done" with half its data.
+            def upload_into(folder: str) -> dict:
+                uploaded = upload_results_parallel(
+                    local_video_path=streamable_output,
+                    storage_dir=folder,
+                    local_bounce_path=local_bounce_path,
+                    local_player_path=local_player_path,
+                    local_shot_map_path=local_shot_map_path,
+                )
+                if not uploaded.get("results_path"):
+                    raise ProcessedVideoUploadError(PROCESSED_VIDEO_UPLOAD_ERROR)
+                return uploaded
+
+            # Uploads go to this run's own Storage folder, and one statement
+            # writes every result and marks the recording done, so a row can
+            # never mix two runs, be "done" with half its data, or point at a
+            # file another run overwrote (backend/pipeline/publish.py).
             # Heatmaps that failed to upload are stored as null rather than
             # leaving a previous run's image beside this run's numbers.
-            completed = attempt.complete({
-                "results_path": results_path,
-                "bounce_heatmap_path": upload_results.get("bounce_heatmap_path"),
-                "player_heatmap_path": upload_results.get("player_heatmap_path"),
-                "player_shot_map_path": upload_results.get("player_shot_map_path"),
+            published = publish_run(supabase.storage, attempt, upload_into, results={
                 "fps": fps,
                 "num_frames": total_frames,
                 "bounce_count": len(bounces_valid),
@@ -2511,8 +2512,7 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
                 "rallies": rallies,
                 "rally_summary": rally_summary,
             })
-            if not completed:
-                raise AttemptSuperseded(f"attempt {attempt_id[:8]} ended before its results were saved")
+            results_path = published["results_path"]
             print(f"[Pipeline] Done — bounces={len(bounces_valid)}/{len(bounces_all)} shots={len(shots_data)} rallies={rally_count} | in={in_bounds_bounces} out={out_bounds_bounces} | FH={final_forehand} BH={final_backhand} Srv={final_serve}")
 
             # ---------- Storage cleanup: deferred ----------

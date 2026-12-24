@@ -235,9 +235,8 @@ def _upload_resumable(
                             "Upload-Offset": str(offset),
                             "Content-Type": "application/offset+octet-stream",
                             # Supabase evaluates upsert when the object is finalized, i.e. on the
-                            # PATCH that completes the upload. Without it here, reprocessing a
-                            # recording whose processed.mp4 already exists fails with 409 Conflict
-                            # (observed on production 2026-09-14, match e6ba4268).
+                            # PATCH that completes the upload. Keys are unique per run, so this
+                            # only keeps a retry of the same run's upload idempotent.
                             "x-upsert": "true",
                         },
                         content=chunk,
@@ -260,10 +259,11 @@ def _upload_resumable(
 
 def upload_processed_video(
     local_path: str,
-    match_id: str,
+    storage_dir: str,
     bucket: str = "results"
 ) -> str:
-    remote_path = f"{match_id}/processed.mp4"
+    """Upload the processed video into ``storage_dir`` (the run's own folder)."""
+    remote_path = f"{storage_dir}/processed.mp4"
     # _upload_resumable retries and resumes internally within this budget.
     _upload_resumable(
         local_path, bucket, remote_path, "video/mp4",
@@ -274,12 +274,12 @@ def upload_processed_video(
 
 def upload_heatmap_png(
     local_path: str,
-    match_id: str,
+    storage_dir: str,
     filename: str,
     bucket: str = "results"
 ) -> str:
-    """Upload a heatmap PNG to Supabase storage."""
-    remote_path = f"{match_id}/{filename}"
+    """Upload a heatmap PNG into ``storage_dir`` (the run's own folder)."""
+    remote_path = f"{storage_dir}/{filename}"
 
     def _do() -> None:
         supabase = get_supabase()
@@ -294,45 +294,44 @@ def upload_heatmap_png(
                 },
             )
 
-    _upload_with_retry(_do, label=f"{filename} {match_id}", deadline=time.monotonic() + _UPLOAD_BUDGET_SEC)
+    _upload_with_retry(_do, label=remote_path, deadline=time.monotonic() + _UPLOAD_BUDGET_SEC)
     return remote_path
 
 
 def upload_results_parallel(
     local_video_path: str,
-    match_id: str,
+    storage_dir: str,
     local_bounce_path: str | None = None,
     local_player_path: str | None = None,
     local_shot_map_path: str | None = None,
 ) -> dict:
     """
-    Upload processed video and heatmaps to Supabase in parallel.
+    Upload processed video and heatmaps in parallel into ``storage_dir``, the
+    run's own folder (backend.pipeline.artifacts.run_folder).
     Returns dict with keys: results_path, bounce_heatmap_path, player_heatmap_path, player_shot_map_path.
     """
     executor = ThreadPoolExecutor(max_workers=4)
     try:
-        video_future = executor.submit(upload_processed_video, local_video_path, match_id)
+        video_future = executor.submit(upload_processed_video, local_video_path, storage_dir)
         heatmap_futures: dict = {}
         if local_bounce_path and os.path.exists(local_bounce_path):
             heatmap_futures["bounce_heatmap_path"] = executor.submit(
-                upload_heatmap_png, local_bounce_path, match_id, "bounce_heatmap.png"
+                upload_heatmap_png, local_bounce_path, storage_dir, "bounce_heatmap.png"
             )
         if local_player_path and os.path.exists(local_player_path):
             heatmap_futures["player_heatmap_path"] = executor.submit(
-                upload_heatmap_png, local_player_path, match_id, "player_heatmap.png"
+                upload_heatmap_png, local_player_path, storage_dir, "player_heatmap.png"
             )
         if local_shot_map_path and os.path.exists(local_shot_map_path):
             heatmap_futures["player_shot_map_path"] = executor.submit(
-                upload_heatmap_png, local_shot_map_path, match_id, "player_shot_map.png"
+                upload_heatmap_png, local_shot_map_path, storage_dir, "player_shot_map.png"
             )
 
         # The processed video is the one mandatory artifact. Block on it FIRST so a
         # video failure fails fast (marking the match failed) instead of waiting for
         # optional heatmap retries to burn their budget. Heatmaps upload concurrently;
-        # collect them only once the video is safely stored.
-        # We deliberately do NOT sweep optional uploads on failure: heatmap keys are
-        # deterministic (<match_id>/*.png) with x-upsert, so on a reprocess they may
-        # belong to a prior successful run whose row still references them.
+        # collect them only once the video is safely stored. On failure, publish_run
+        # removes this run's folder (nothing else can reference it).
         try:
             results = {"results_path": video_future.result()}
         except Exception as e:
