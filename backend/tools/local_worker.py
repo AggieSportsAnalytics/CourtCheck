@@ -49,7 +49,7 @@ def main() -> None:
     os.environ.setdefault("OMP_NUM_THREADS", str(os.cpu_count() or 4))
     from backend.app import _parse_payload, process_recording
 
-    run_job = process_recording.get_raw_f()
+    run_job = process_recording.local  # runs the GPU job's code in this process
     jobs: "queue.Queue[tuple[str, str, str]]" = queue.Queue()
 
     def work() -> None:

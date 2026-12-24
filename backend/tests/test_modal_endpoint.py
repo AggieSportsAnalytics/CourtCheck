@@ -78,7 +78,8 @@ def job(monkeypatch, tmp_path):
     fake_run.run_pipeline = run_pipeline
     monkeypatch.setitem(sys.modules, "backend.pipeline.run", fake_run)
 
-    raw = app_module.process_recording.get_raw_f()
+    # .local() calls the undecorated function in this process (Modal SDK 1.5 and 1.6+).
+    raw = app_module.process_recording.local
     state.call = lambda file_key=f"{MATCH}/clip.mp4": raw(MATCH, file_key, ATTEMPT)
     return state
 
@@ -98,7 +99,7 @@ def webhook(monkeypatch):
 
     monkeypatch.setenv("MODAL_WEBHOOK_SECRET", SECRET)
     monkeypatch.setattr(app_module, "process_recording", SimpleNamespace(spawn=SimpleNamespace(aio=spawn)))
-    raw = app_module.process_video.get_raw_f()
+    raw = app_module.process_video.local
 
     def call(payload, secret=SECRET):
         result = raw(FakeRequest(payload, secret))
