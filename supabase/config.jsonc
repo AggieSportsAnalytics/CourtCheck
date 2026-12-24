@@ -1,5 +1,5 @@
 // Local development stack for CourtCheck (`supabase start`; see README "Local
-// development"). Every migration in supabase/migrations is applied on start;
+// development setup"). Every migration in supabase/migrations is applied on start;
 // nothing here affects the hosted project. Seeding is off: the only seed SQL in
 // this repository is test data for supabase/tests.
 {

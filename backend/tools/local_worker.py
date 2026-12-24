@@ -11,7 +11,7 @@ which must be a local stack (`supabase start`).
     python -m backend.tools.local_worker
 
 Then start the Next.js app with MODAL_FUNCTION_URL=http://127.0.0.1:8787/ and
-the same MODAL_WEBHOOK_SECRET (README, "Local development").
+the same MODAL_WEBHOOK_SECRET (README, "Local development setup").
 """
 
 from __future__ import annotations
