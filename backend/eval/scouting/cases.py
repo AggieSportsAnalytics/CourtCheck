@@ -7,11 +7,14 @@ Two sources:
     exported read-only by `python -m backend.eval.scouting.cases --export` into
     backend/eval/scouting/.cache/ (gitignored: this repository is public). Each
     case keeps only the pipeline outputs the report is built from plus the
-    stored GPT-4o-mini report; ids, names, dates and paths are dropped.
+    stored GPT-4o-mini report; names, dates and paths are dropped, and the
+    recording id is replaced by a short one-way hash (`ref`) so a finding can
+    be traced back by someone who already has the ids.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -122,7 +125,7 @@ def export_production_cases() -> int:
     if not url or not key:
         sys.exit("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required (backend/.env).")
     sb = create_client(url, key)
-    cols = ("fps, num_frames, rally_count, shot_count, bounce_count, in_bounds_bounces, out_bounds_bounces, "
+    cols = ("id, fps, num_frames, rally_count, shot_count, bounce_count, in_bounds_bounces, out_bounds_bounces, "
             "forehand_count, backhand_count, serve_count, position_summary, net_approach_summary, "
             "error_summary, rally_summary, shots, scouting_report, player_id, created_at")
     rows = (sb.table("matches").select(cols).eq("status", "done").not_.is_("scouting_report", "null")
@@ -135,6 +138,7 @@ def export_production_cases() -> int:
         stats["handedness"] = handedness.get(r.get("player_id")) or "right"
         cases.append({
             "id": f"production-{i:02d}",
+            "ref": hashlib.sha256(r["id"].encode()).hexdigest()[:8],
             "inputs": {"stats": stats, "fps": r.get("fps"), "num_frames": r.get("num_frames"),
                        "position_summary": r.get("position_summary"), "net_approach_summary": r.get("net_approach_summary"),
                        "error_summary": r.get("error_summary"), "rally_summary": r.get("rally_summary"),
