@@ -110,3 +110,20 @@ production database or deployed yet; `supabase/README.md` has the runbook.
 | S-1–S-4 | Handled | FK, policies, players cascade, and index are asserted idempotently by the integrity migration. | — |
 | S-5 | Not changed | — | Recommendation stands (spawn pattern). |
 | S-6 | Fixed in repo | Heartbeats before encode and before upload; the longest silent phase (15-min encode budget) is under the 20-minute stale window, and the Modal function itself times out at 30 minutes. | — |
+
+## Status update (2026-12-24)
+
+The production-readiness sprint (`feature/courtcheck-production-readiness`)
+changed these rows; the full account is
+[`2026-12-24-production-readiness-sprint.md`](2026-12-24-production-readiness-sprint.md).
+
+| ID | Now |
+|---|---|
+| DB-2 | Storage race closed: each run writes only to `results/<match id>/runs/<attempt id>/`, and `complete_match_processing` rejects paths outside the completing attempt's folder (`20261224000000_processing_run_storage.sql`). |
+| DB-4, S-1–S-4 | The integrity migration no longer changes foreign keys; it reports them. Changing `matches.player_id` would change what deleting a coach account does, and that policy is undecided (`supabase/README.md`, "Account deletion"). Player deletion is unaffected: `delete_player` removes the player and their recordings in one transaction. |
+| DB-5 | The owner decided to keep all audit rows, including the 7,402 progress-only rows; `purge_audit_telemetry_noise` was removed from the maintenance migration. |
+| SEC-1 | Fixed: the unused `@tailwindcss/typography` (the source of both moderate advisories) was removed; `npm audit` reports 0 vulnerabilities. |
+| CI-3 | Fixed: lint has 0 errors (4 warnings), and CI gates on ESLint, Ruff, and Conventional Commits. |
+| S-5 | Implemented: the webhook answers 202 after queueing the GPU job (`process_video` spawns `process_recording`). |
+| AI-1 | Verified live on the production OpenAI account, with `gpt-6-luna` as fallback. Production Modal still runs the old worker (`gpt-4o-mini`): deploy before 2027-01-14. |
+| DB-1 | Migrations rehearsed on a copy of production; not applied yet (needs the project owner's `supabase login`). |

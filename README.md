@@ -87,8 +87,27 @@ cd frontend/web && npm install && cp ../../.env.example .env.local   # keep the 
 npm run dev                                      # http://localhost:3000
 ```
 
-The upload flow needs a deployed Modal endpoint (`MODAL_FUNCTION_URL`); everything
-else in the UI works against Supabase alone.
+The upload flow needs a processing endpoint (`MODAL_FUNCTION_URL`): the deployed
+Modal app, or the local worker below. Everything else in the UI works against
+Supabase alone.
+
+**Fully local stack** (no hosted services; needs Docker and the
+[Supabase CLI](https://supabase.com/docs/guides/local-development/cli/getting-started)):
+
+```bash
+supabase start              # Postgres, Auth, Storage on 127.0.0.1:54321; applies every migration
+supabase status -o env      # API_URL, ANON_KEY, SERVICE_ROLE_KEY for the variables below
+SUPABASE_URL=http://127.0.0.1:54321 SUPABASE_SERVICE_ROLE_KEY=<SERVICE_ROLE_KEY> \
+  MODAL_WEBHOOK_SECRET=<any string> python -m backend.tools.local_worker   # the GPU job's code, on the CPU
+```
+
+Then run the app with `NEXT_PUBLIC_SUPABASE_URL` and `SUPABASE_URL` set to
+`http://127.0.0.1:54321`, the local keys, `MODAL_FUNCTION_URL=http://127.0.0.1:8787/`,
+and the same `MODAL_WEBHOOK_SECRET` (shell variables override `.env.local`). The
+worker refuses hosted Supabase projects; a 15-second clip takes about 5 minutes
+on a laptop CPU. Step by step, including the end-to-end suite:
+[`frontend/web/scripts/e2e/README.md`](frontend/web/scripts/e2e/README.md).
+`supabase db reset` empties the local database; `supabase stop` shuts it down.
 
 ## 7. Environment variables
 
@@ -114,11 +133,12 @@ The service-role key bypasses RLS: it must never appear in client code or in a
 All schema lives in `supabase/migrations/` (ordered, idempotent). For a **new
 project**, apply every file in order (SQL editor or `supabase db push`). For the
 **existing production project**, follow the runbook in
-[`supabase/README.md`](supabase/README.md): check the remote schema
-(`python -m backend.tools.check_schema`), rehearse on a local copy
-(`python supabase/tests/rehearse_on_production_copy.py`), back up, apply the
-2026-12-23 migrations, verify, then deploy code (database → Vercel → Modal).
-Rollback scripts are in `supabase/rollback/`.
+[`supabase/README.md`](supabase/README.md): snapshot the schema read-only
+(`supabase/ops/inspect_production.sql`, `python -m backend.tools.check_schema`),
+rehearse on a local copy (`python supabase/tests/rehearse_on_production_copy.py`),
+record the legacy versions production already has (`supabase migration repair`),
+push the pending migrations (`supabase db push --remote`), verify, then deploy
+code (database → Vercel → Modal). Rollback scripts are in `supabase/rollback/`.
 
 ## 9. Backend setup
 
@@ -145,7 +165,7 @@ cd frontend/web
 npm install
 npm run dev        # development server
 npm run typecheck  # TypeScript
-npm test           # scouting-report parser tests (node --test)
+npm test           # node --test: lib/**/*.test.mjs (report parser, dispatch, Storage clean-up, summaries)
 npm run build      # production build
 ```
 
@@ -165,8 +185,11 @@ API routes are in `app/api/` (see [`frontend/web/README.md`](frontend/web/README
    coverage grid, position/net/error summaries.
 3. **Pass 2, rendering** — ball trail, court lines, player boxes, stroke labels, minimap.
 4. **Outputs** — heatmaps, AI scouting report, H.264 encode with the source
-   audio, resumable upload to Storage, then one `complete_match_processing` call
-   that writes every result and marks the recording done.
+   audio, resumable upload into the run's own Storage folder
+   (`results/<match id>/runs/<attempt id>/`), then one `complete_match_processing`
+   call that writes every result and marks the recording done. Only after that
+   are the previous run's files deleted (`backend/pipeline/publish.py`), so a
+   superseded run can never overwrite or delete a newer run's files.
 
 Progress is reported throughout; if the recording is reprocessed, deleted, or
 the run is declared stale, the worker's next write is refused and it stops.
@@ -203,7 +226,11 @@ cd frontend/web && npm run lint && npm run typecheck && npm test && npm run buil
 
 Optional: `POSTGREST_BIN=/path/to/postgrest python supabase/tests/postgrest_contract.py`
 (API contract through a real PostgREST), `python supabase/tests/rehearse_on_production_copy.py`
-(read-only production rehearsal), and the scouting-model evaluation. CI
+(read-only production rehearsal), the scouting-model evaluation, the end-to-end
+suite (real UI, database, Storage, and pipeline on a local stack, about 30
+minutes; [`frontend/web/scripts/e2e/README.md`](frontend/web/scripts/e2e/README.md)),
+and `modal run backend/tools/gpu_smoke.py --video <clip>` (the pipeline on a
+Modal A10G with the production image, without deploying). CI
 (`.github/workflows/ci.yml`) runs all of the above except the optional checks
 on pull requests into `main` and on pushes to `main`, and checks that every
 pull-request commit follows Conventional Commits. How to contribute, and what
@@ -213,8 +240,12 @@ pull-request commit follows Conventional Commits. How to contribute, and what
 
 1. **Database** — apply new migrations first (section 8).
 2. **Frontend** — Vercel builds `frontend/web` from `main`; set the variables in section 7.
-3. **Backend** — `modal deploy backend/app.py` (secrets `supabase-secrets`,
+3. **Backend** — check the candidate on a GPU first
+   (`modal run backend/tools/gpu_smoke.py --video <clip>`), then
+   `modal deploy backend/app.py` (secrets `supabase-secrets`,
    `openai-secrets`, `webhook-secret` must exist; weights must be in `backend/weights/`).
+   `process_video` is a small CPU web endpoint that checks the request, queues
+   the GPU job (`process_recording`), and answers 202 within seconds.
    Set the Vercel `MODAL_FUNCTION_URL` to the deployed endpoint. Deploy after
    the frontend: the webhook rejects requests without the attempt id that
    `/api/trigger-process` sends since 2026-12-23, while the new frontend still
@@ -224,7 +255,9 @@ pull-request commit follows Conventional Commits. How to contribute, and what
 ## 15. Known limitations
 
 - Recordings are limited to 15 minutes (client check) because a Modal run is capped at 30 minutes.
-- Calibrated cameras: UC Davis courts 2, 4, and 6 are recognized automatically; other courts fall back to filename hints or per-video court detection.
+- Camera calibrations exist for UC Davis courts 2, 4, and 6, but camera identification matched none of the recordings examined on 2026-12-24, so runs use a filename hint or court detection on the opening frames. The newer UC Davis camera angle has no calibration, and both fallbacks misplace its court: bounces, in/out calls, shot map, and positions are unreliable for that footage ([CV investigation](docs/2026-12-24-cv-accuracy-investigation.md)).
+- Stroke counts are approximate: on 38 hand-labelled contacts the pipeline counts 49 strokes (35 real; precision 71%, recall 92%). The far player is often not detected and their strokes are not classified. Recordings processed before 2026-12-24 keep their stored numbers until reprocessed.
+- In the current Modal image, ffmpeg cannot use the A10G's hardware encoder (NVENC), so encoding falls back to libx264 (slower, same output).
 - Shot-map seeking targets the bounce, not the stroke, and assumes constant frame rate (`docs/2026-07-05-courtcheck-triage.md`, E2).
 - "Missed returns" can include opponent winners; unbound players are assumed right-handed (triage E3, E4).
 - The bounce model was validated on Court 2 footage only (triage E5).

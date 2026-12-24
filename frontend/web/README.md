@@ -8,10 +8,13 @@ deployment are documented in the [root README](../../README.md).
 npm install
 npm run dev         # http://localhost:3000 (needs .env.local, see the root README)
 npm run typecheck   # tsc --noEmit
-npm test            # node --test: scouting-report parser against both stored formats
+npm test            # node --test: lib/**/*.test.mjs (report parser, dispatch, Storage clean-up, summaries)
 npm run build       # production build
-npm run lint        # ESLint (next/core-web-vitals); see the root README for known findings
+npm run lint        # ESLint (next/core-web-vitals); 0 errors, CI gates on it
 ```
+
+End-to-end suite against a local stack (real UI, database, Storage, and
+pipeline): [`scripts/e2e/README.md`](scripts/e2e/README.md).
 
 API routes live in `app/api/`. They authenticate with the user's Supabase
 session, then read and write through the service-role client in
