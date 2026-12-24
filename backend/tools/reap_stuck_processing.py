@@ -1,5 +1,5 @@
 """Reap stale 'processing' recordings — runs Modal started but never finished
-(container timeout at 1800s, OOM, preemption), leaving the row wedged at
+(container timeout, OOM, preemption), leaving the row wedged at
 status='processing' while the UI polls it forever.
 
 A hard container kill never runs run_pipeline's except block, so the pipeline

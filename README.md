@@ -254,7 +254,7 @@ pull-request commit follows Conventional Commits. How to contribute, and what
 
 ## 15. Known limitations
 
-- Recordings are limited to 15 minutes (client check) because a Modal run is capped at 30 minutes.
+- Recordings are limited to 15 minutes (client check). On the A10G, processing takes about 5× the recording's length at 30 fps and 10× at 60 fps (measured 2026-12-24), so the GPU job's timeout is 3 hours (`GPU_JOB_TIMEOUT_SECONDS` in `backend/app.py`). The static landing page (`frontend/web/public/landing.html`) still says "about 15 minutes".
 - Camera calibrations exist for UC Davis courts 2, 4, and 6, but camera identification matched none of the recordings examined on 2026-12-24, so runs use a filename hint or court detection on the opening frames. The newer UC Davis camera angle has no calibration, and both fallbacks misplace its court: bounces, in/out calls, shot map, and positions are unreliable for that footage ([CV investigation](docs/2026-12-24-cv-accuracy-investigation.md)).
 - Stroke counts are approximate: on 38 hand-labelled contacts the pipeline counts 49 strokes (35 real; precision 71%, recall 92%). The far player is often not detected and their strokes are not classified. Recordings processed before 2026-12-24 keep their stored numbers until reprocessed.
 - In the current Modal image, ffmpeg cannot use the A10G's hardware encoder (NVENC), so encoding falls back to libx264 (slower, same output).

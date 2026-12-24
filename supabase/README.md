@@ -53,7 +53,8 @@ through `report_match_progress`, `complete_match_processing`, and
 `fail_match_processing`, all guarded by that id, so a stale or duplicate run can
 never overwrite a newer one. `reap_stale_processing` fails a `processing` row
 nothing has written to for 20 minutes (the longest silent pipeline phase is the
-15-minute encode budget; Modal kills runs at 30 minutes). These functions are
+15-minute encode budget; Modal stops a run after 3 hours, sized for the
+15-minute upload cap). These functions are
 executable by `service_role` only.
 
 ## Migration history
