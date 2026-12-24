@@ -47,18 +47,41 @@ image = (
     )
 )
 
-@app.function(
-    image=image,
-    gpu="A10G",
-    timeout=1800,
-    secrets=[
-        modal.Secret.from_name("supabase-secrets"),
-        modal.Secret.from_name("openai-secrets"),
-        modal.Secret.from_name("webhook-secret"),
-    ]
+# The webhook only authenticates, validates, and queues the GPU job, so it needs
+# no GPU, models, or database access: a small image that answers in about a second.
+web_image = modal.Image.debian_slim(python_version="3.10").pip_install(
+    "fastapi[standard]>=0.137.0", "requests>=2.34.2"
 )
+
+
+def _parse_payload(payload) -> tuple[str, str, str]:
+    """Validate the webhook body; returns (match_id, file_key, attempt_id)."""
+    if not isinstance(payload, dict):
+        raise ValueError("Expected an object")
+    match_id = payload.get("match_id")
+    file_key = payload.get("file_key")
+    attempt_id = payload.get("attempt_id")
+    if not isinstance(match_id, str):
+        raise ValueError("Missing recording ID")
+    uuid.UUID(match_id)
+    if not isinstance(attempt_id, str):
+        raise ValueError("Missing processing attempt")
+    uuid.UUID(attempt_id)
+    if not isinstance(file_key, str) or not file_key.startswith(f"{match_id}/"):
+        raise ValueError("Storage key does not belong to the recording")
+    if any(part in ("", ".", "..") for part in file_key.split("/")):
+        raise ValueError("Invalid storage key")
+    return match_id, file_key, attempt_id
+
+
+@app.function(image=web_image, secrets=[modal.Secret.from_name("webhook-secret")])
 @modal.fastapi_endpoint(method="POST")
 async def process_video(request: Request):
+    """Webhook for /api/trigger-process: queue one processing attempt.
+
+    Answers 202 as soon as the GPU job is queued, so the caller learns whether
+    the attempt started instead of holding a connection open for the whole run.
+    """
     auth_header = request.headers.get("Authorization", "")
     expected_secret = os.environ.get("MODAL_WEBHOOK_SECRET", "")
     # hmac.compare_digest avoids the byte-by-byte short-circuit that lets a
@@ -69,27 +92,34 @@ async def process_video(request: Request):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
     try:
-        payload = await request.json()
-        if not isinstance(payload, dict):
-            raise ValueError("Expected an object")
-        match_id = payload.get("match_id")
-        file_key = payload.get("file_key")
-        attempt_id = payload.get("attempt_id")
-        if not isinstance(match_id, str):
-            raise ValueError("Missing recording ID")
-        uuid.UUID(match_id)
-        if not isinstance(attempt_id, str):
-            raise ValueError("Missing processing attempt")
-        uuid.UUID(attempt_id)
-        if not isinstance(file_key, str) or not file_key.startswith(f"{match_id}/"):
-            raise ValueError("Storage key does not belong to the recording")
-        if any(part in ("", ".", "..") for part in file_key.split("/")):
-            raise ValueError("Invalid storage key")
+        match_id, file_key, attempt_id = _parse_payload(await request.json())
     except (ValueError, TypeError):
         return JSONResponse({"error": "Invalid recording ID, attempt, or storage key."}, status_code=400)
 
+    try:
+        call = await process_recording.spawn.aio(match_id, file_key, attempt_id)
+    except Exception as exc:
+        print(f"[Dispatch] could not queue attempt {attempt_id[:8]} for {match_id[:8]}: "
+              f"{type(exc).__name__}: {exc}", flush=True)
+        return JSONResponse({"error": "Processing could not be queued."}, status_code=503)
+    print(f"[Dispatch] attempt {attempt_id[:8]} for {match_id[:8]} queued as {call.object_id}", flush=True)
+    return JSONResponse({"status": "queued", "call_id": call.object_id}, status_code=202)
+
+
+@app.function(
+    image=image,
+    gpu="A10G",
+    timeout=1800,
+    secrets=[
+        modal.Secret.from_name("supabase-secrets"),
+        modal.Secret.from_name("openai-secrets"),
+    ]
+)
+def process_recording(match_id: str, file_key: str, attempt_id: str) -> dict:
+    """GPU job for one processing attempt: download the upload and run the pipeline."""
     from backend.pipeline.attempts import AttemptSuperseded, ProcessingAttempt
 
+    print(f"[Job] attempt {attempt_id[:8]} for {match_id[:8]} started", flush=True)
     # Not "attempt": the download retry loop below already uses that name.
     run_attempt = None
 
