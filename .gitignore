@@ -95,3 +95,6 @@ backend/eval/scouting/.cache/
 
 # Local Supabase log exports (project URL, user ids)
 supabase_logs*.csv
+
+# Supabase CLI local state (linked project ref, CLI version cache)
+supabase/.temp/
