@@ -667,7 +667,8 @@ function BouncePanel({
   const ts = `${mm}:${ss}`;
 
   const playFromHere = () => {
-    const v = videoRef?.current;
+    if (!videoRef) return;
+    const v = videoRef.current;
     if (!v) return;
     v.currentTime = sec;
     void v.play();
