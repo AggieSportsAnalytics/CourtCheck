@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { removeRecordingFiles } from "@/lib/storage/recordingFiles";
+import { summaryOrNull } from "@/lib/recordings/summaries";
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { checkRateLimit, rateLimitResponse, clientIp } from '@/lib/ratelimit';
@@ -144,11 +145,11 @@ export async function GET(
         notes: parseJsonArray(data.notes),
         shots: Array.isArray(data.shots) ? data.shots : [],
         coverageGrid: Array.isArray(data.coverage_grid) ? data.coverage_grid : [],
-        positionSummary: data.position_summary && typeof data.position_summary === "object" ? data.position_summary : null,
-        netApproachSummary: data.net_approach_summary && typeof data.net_approach_summary === "object" ? data.net_approach_summary : null,
-        errorSummary: data.error_summary && typeof data.error_summary === "object" ? data.error_summary : null,
+        positionSummary: summaryOrNull(data.position_summary),
+        netApproachSummary: summaryOrNull(data.net_approach_summary),
+        errorSummary: summaryOrNull(data.error_summary),
         rallies: Array.isArray(data.rallies) ? data.rallies : [],
-        rallySummary: data.rally_summary && typeof data.rally_summary === "object" ? data.rally_summary : null,
+        rallySummary: summaryOrNull(data.rally_summary),
       },
     });
   } catch (e) {
