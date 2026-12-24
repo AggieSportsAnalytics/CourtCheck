@@ -2,6 +2,10 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Engineering Standards
+
+[CONTRIBUTING.md](CONTRIBUTING.md) is the source of truth for how changes are made here: branch naming, Conventional Commits (`<type>(<scope>): <description>`), code review, the Definition of Done, and the rules for testing, types, error handling, security, database migrations, APIs, and documentation. Follow it; this file only adds architecture and commands. Never commit to `main`, push, deploy, or write production data unless explicitly asked.
+
 ## Always-Active Skills
 
 These skills must be followed at all times, without exception:
@@ -103,6 +107,7 @@ modal run backend/app.py --video /path/to/video.mp4
 **Tests**:
 ```bash
 python -m pytest backend/tests -q
+ruff check backend supabase      # syntax errors and undefined names (ruff.toml); CI gates on it
 supabase/tests/run_db_tests.sh   # migrations, RLS, attempt state machine, concurrency, rollback
 ```
 
@@ -137,7 +142,7 @@ npm start
 cd frontend/web
 npm run typecheck   # tsc --noEmit
 npm test            # node --test (scouting-report parser)
-npm run lint        # ESLint; pre-existing React-hooks findings remain, so CI does not gate on it
+npm run lint        # ESLint (0 errors; CI gates on it)
 ```
 
 **Environment variables** (create `frontend/web/.env.local`):
