@@ -12,6 +12,15 @@ effort `none` was the runner-up: equally reliable, 12x cheaper, about half the
 latency, but less accurate in blind grading. Switching is one environment
 variable (`SCOUTING_REPORT_MODEL=gpt-6-luna`, `SCOUTING_REPORT_REASONING_EFFORT=none`).
 
+**Update 2026-12-24.** A follow-up validation
+([2026-12-24-scouting-validation.md](2026-12-24-scouting-validation.md)) added an
+automatic fallback (when the primary gives no report, `gpt-6-luna` at effort
+`none` is asked once), stopped the report input from passing contradictory
+computer-vision counts and an undefined "0%" rally win rate as facts, and
+replaced the same-family judge with an independent claim-by-claim review. It
+also found that the deployed worker still runs the pre-migration `gpt-4o-mini`
+code until the next `modal deploy`.
+
 ## What changed in the integration
 
 | Before | After |
