@@ -981,7 +981,7 @@
     //   0.05–0.45  Pass 1    (frame-by-frame ball + player + pose tracking)
     //   0.45–0.50  Analysis  (bounce detection, swing detection, TCN stroke classification)
     //   0.50–0.95  Pass 2    (drawing overlays on each frame)
-    //   0.95–1.00  Stats     (heatmaps, in/out classification, GPT-4o report, MP4 + Supabase upload)
+    //   0.95–1.00  Stats     (heatmaps, in/out classification, AI scouting report, MP4 + Supabase upload)
     const PHASES = [
       { until: 0.05, italic: 'Loading',     rest: ' the recording…',                  stage: 'Calibrating the court' },
       { until: 0.45, italic: 'Tracking',    rest: ' every shot, frame by frame…',     stage: 'Following the ball and players' },

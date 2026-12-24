@@ -172,7 +172,9 @@ the run is declared stale, the worker's next write is refused and it stops.
 ## 12. AI scouting report
 
 `backend/pipeline/scouting.py` builds a data block from the measured statistics
-(missing values shown as N/A), asks the model for six sections through a strict
+(missing values shown as N/A; counts that contradict each other, such as stroke
+counts far above the tracked shots, are left out and named instead), asks the
+model for six sections through a strict
 JSON schema, validates and cleans them, and stores them as numbered text that the
 recording page renders. The model is set in one place
 (`DEFAULT_SCOUTING_MODEL` in `backend/pipeline/config.py`, overridable with
