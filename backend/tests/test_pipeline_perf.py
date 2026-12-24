@@ -113,6 +113,38 @@ def test_detect_court_once_handles_empty_frames():
     assert kps is None
 
 
+def test_detect_court_once_prefers_the_frame_that_fits_a_court():
+    # The keypoint model always returns 14 points, so the keypoint count never
+    # separates frames. A clip that opens on a close-up yields 14 points that
+    # fit no court; a later frame of the court fits one exactly.
+    import cv2
+    import numpy as np
+    from backend.pipeline.run import _detect_court_once
+    from backend.vision import CourtReference, HomographyEstimator
+
+    reference = np.array(CourtReference().key_points, dtype=np.float32).reshape(-1, 1, 2)
+    court_to_image = cv2.getPerspectiveTransform(
+        np.float32([[286, 561], [1379, 561], [286, 2935], [1379, 2935]]),
+        np.float32([[500, 200], [780, 200], [300, 650], [980, 650]]),
+    )
+    court = [tuple(map(float, p)) for p in cv2.perspectiveTransform(reference, court_to_image).reshape(-1, 2)]
+    close_up = [(x + 0.4 * y, y) if i % 3 == 0 else (x, y) for i, (x, y) in enumerate(court)]
+
+    class Detector:
+        def __init__(self):
+            self.outputs = iter([close_up, close_up, court, close_up])
+
+        def infer_single(self, frame):
+            return next(self.outputs)
+
+    frames = [np.zeros((720, 1280, 3), dtype=np.uint8) for _ in range(4)]
+    H_ref, kps = _detect_court_once(frames, Detector(), HomographyEstimator())
+    assert kps == court
+    image_point = np.array([[[640.0, 425.0]]], dtype=np.float32)
+    expected = cv2.perspectiveTransform(image_point, np.linalg.inv(court_to_image))
+    assert np.allclose(cv2.perspectiveTransform(image_point, H_ref), expected, atol=1.0)
+
+
 def test_make_streamable_prefers_nvenc(tmp_path, monkeypatch):
     """make_streamable_mp4 should attempt h264_nvenc before libx264."""
     import subprocess

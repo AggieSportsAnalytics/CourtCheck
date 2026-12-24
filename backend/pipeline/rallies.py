@@ -11,7 +11,6 @@ import numpy as np
 import cv2
 
 # 4-second gap between consecutive events starts a new rally.
-# Shared with `calculate_rally_count` in run.py — keep in one place.
 RALLY_GAP_SECONDS = 4
 
 # Plausibility gate copied from build_error_summary. Bounces outside this
@@ -58,6 +57,8 @@ def _build_event_stream(
     for f in sorted(bounces):
         events.append({"kind": "bounce", "frame": int(f), "in_bounds": f in in_bounds_set})
     for s in swing_events:
+        if not s.get("contact_ok", True):
+            continue  # failed the contact gate: not counted as a stroke, so not a rally shot
         try:
             pf = int(s.get("peak_frame", -1))
         except (TypeError, ValueError):

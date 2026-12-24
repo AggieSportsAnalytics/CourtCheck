@@ -93,6 +93,7 @@ events: list[Event] = []
 for f in sorted(bounces_all):
     events.append({"kind": "bounce", "frame": f, "in_bounds": f in in_bounds_set})
 for s in swing_events:
+    if not s.get("contact_ok", True): continue  # failed the contact gate: not a stroke
     pf = int(s.get("peak_frame", -1))
     if pf < 0: continue
     tid = int(s.get("track_id", 0))
@@ -103,7 +104,7 @@ events.sort(key=lambda e: e["frame"])
 
 ### Step 2: Segment into rallies by time gap
 
-A gap of > **4 seconds** between consecutive events starts a new rally. Reuse the threshold from `calculate_rally_count()` — keep the constant in one place (`RALLY_GAP_SECONDS = 4`).
+A gap of > **4 seconds** between consecutive events starts a new rally (`RALLY_GAP_SECONDS = 4` in `backend/pipeline/rallies.py`). The stored `matches.rally_count` is the number of rallies built here, so it always equals `rally_summary.total`.
 
 ### Step 3: Per-rally state machine
 

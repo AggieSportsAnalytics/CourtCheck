@@ -18,7 +18,6 @@ from backend.pipeline.config import PipelineConfig
 from backend.pipeline.publish import publish_run
 from backend.pipeline.scouting import generate_scouting_report
 from backend.pipeline.rallies import (
-    RALLY_GAP_SECONDS,
     build_rallies,
     build_rally_summary,
 )
@@ -69,22 +68,6 @@ def ensure_720p(input_path, intermediate_path, target_width=1280, target_height=
     out.release()
     print(f"Finished writing intermediate (OpenCV): {intermediate_path}")
     return intermediate_path
-
-
-def calculate_rally_count(shot_frames, fps=30.0, gap_seconds=RALLY_GAP_SECONDS):
-    """
-    Group shot frames into rallies. A gap > gap_seconds between consecutive
-    shots is treated as the start of a new rally.
-    """
-    if not shot_frames:
-        return 0
-    sorted_frames = sorted(shot_frames)
-    gap_frames = fps * gap_seconds
-    rallies = 1
-    for i in range(1, len(sorted_frames)):
-        if sorted_frames[i] - sorted_frames[i - 1] > gap_frames:
-            rallies += 1
-    return rallies
 
 
 def _interpolate_player_detections(detections: list[dict]) -> list[dict]:
@@ -187,6 +170,18 @@ def _interpolate_ball_track(ball_track: list, max_gap: int = 3) -> list:
     return result
 
 
+def _court_fit_error(kps, H_frame) -> float:
+    """Mean pixel distance between detected court keypoints and the reference
+    court projected into the image by H_frame (lower = the points form a court)."""
+    reference = np.array(CourtReference().key_points, dtype=np.float32).reshape(-1, 1, 2)
+    try:
+        projected = cv2.perspectiveTransform(reference, np.asarray(H_frame, dtype=np.float64)).reshape(-1, 2)
+    except cv2.error:
+        return float("inf")
+    distances = [float(np.hypot(k[0] - p[0], k[1] - p[1])) for k, p in zip(kps, projected) if k is not None]
+    return float(np.mean(distances)) if distances else float("inf")
+
+
 def _detect_court_once(
     frames: list,
     court_detector,
@@ -194,7 +189,10 @@ def _detect_court_once(
 ) -> tuple:
     """
     Run court detection on the provided frames and return the homography
-    matrix + keypoints from the frame with the most valid detected keypoints.
+    matrix + keypoints from the frame with the most valid detected keypoints,
+    breaking ties by how well those keypoints fit a court. The keypoint model
+    always returns all 14 points, so in practice the fit decides — a clip that
+    opens on a close-up must not lock in a court read from the close-up.
 
     Args:
         frames: List of BGR frames to try (typically first N frames of video).
@@ -206,22 +204,25 @@ def _detect_court_once(
     """
     best_H_ref = None
     best_kps = None
-    best_kp_count = 0
+    best_rank = None
 
     for frame in frames:
         kps = court_detector.infer_single(frame)
         if kps is None:
             continue
         valid_count = sum(1 for k in kps if k is not None)
-        if valid_count <= best_kp_count:
-            continue
-        H_ref, _ = homography_estimator.estimate(kps)
+        H_ref, H_frame = homography_estimator.estimate(kps)
         if H_ref is None:
+            continue
+        rank = (-valid_count, _court_fit_error(kps, H_frame))
+        if best_rank is not None and rank >= best_rank:
             continue
         best_H_ref = H_ref
         best_kps = kps
-        best_kp_count = valid_count
+        best_rank = rank
 
+    if best_rank is not None:
+        print(f"[Court] startup keypoints fit the court to {best_rank[1]:.1f}px", flush=True)
     return best_H_ref, best_kps
 
 
@@ -1820,6 +1821,7 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
         swing_detector = SwingDetector(
             velocity_threshold=config.swing_velocity_threshold,
             ball_proximity=config.swing_ball_proximity,
+            min_gap_seconds=config.swing_min_gap_seconds,
         )
 
         stroke_mode = 'tcn' if tcn_weights_path else 'rule-based'
@@ -2057,7 +2059,6 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
 
         shot_frames = detect_shot_frames(ball_track)
         shot_frames_set = set(shot_frames)
-        rally_count = calculate_rally_count(shot_frames, fps=fps)
 
         # ---------- Pose-based swing detection + TCN stroke classification ----------
         # New 4-class stroke counts (replaces legacy 3-class counts when TCN runs)
@@ -2069,6 +2070,7 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
                 pose_keypoints_per_frame=pose_keypoints_per_frame,
                 ball_track=ball_track,
                 player_detections=player_detections,
+                fps=fps,
             )
             # Classify each swing's stroke (stored on the event). The
             # ball-proximity gate, stroke counts, and frame_stroke_labels are
@@ -2130,8 +2132,8 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
         # so her hits are inferred from the ball — a far-side direction reversal
         # is P2 sending the ball back. These register a near-side bounce but are
         # NOT classified or labeled (too small to read the stroke).
-        # Calibrated runs only (both need homography); uncalibrated dev runs keep
-        # the raw pose swings untouched.
+        # Calibrated runs only (both need homography); uncalibrated runs keep
+        # and count the raw pose swings.
         if config.enable_stroke_recognition and swing_events:
             gate_on = calibrated_H_ref is not None
             if gate_on:
@@ -2147,22 +2149,23 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
                     ball_track, homography_matrices, court_ref, bounces_all
                 )
                 swing_events = p1_swings + p2_contacts
-
-                pose_stroke_counts = {"Forehand": 0, "Backhand": 0, "Serve/Overhead": 0}
-                frame_stroke_labels = {}
-                for ev in p1_swings:
-                    if not ev.get("contact_ok", True):
-                        continue
-                    label = ev.get("label")
-                    if not label:
-                        continue
-                    pose_stroke_counts[label] = pose_stroke_counts.get(label, 0) + 1
-                    display_end = min(total_frames - 1, int(ev["peak_frame"]) + 30)
-                    for f in range(int(ev["peak_frame"]), display_end + 1):
-                        frame_stroke_labels.setdefault(f, {})[ev["track_id"]] = label
             else:
                 for ev in swing_events:
                     ev["contact_ok"] = True
+
+            # Far-player ball contacts carry no stroke label, so only pose swings count.
+            pose_stroke_counts = {"Forehand": 0, "Backhand": 0, "Serve/Overhead": 0}
+            frame_stroke_labels = {}
+            for ev in swing_events:
+                if not ev.get("contact_ok", True):
+                    continue
+                label = ev.get("label")
+                if not label:
+                    continue
+                pose_stroke_counts[label] = pose_stroke_counts.get(label, 0) + 1
+                display_end = min(total_frames - 1, int(ev["peak_frame"]) + 30)
+                for f in range(int(ev["peak_frame"]), display_end + 1):
+                    frame_stroke_labels.setdefault(f, {})[ev["track_id"]] = label
 
         # Pre-compute the minimap bounce set BEFORE Pass 2. A bounce renders only
         # if the ball actually CROSSED THE NET to reach it (a real rally shot) —
@@ -2385,6 +2388,9 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
             fps=fps,
         )
         rally_summary = build_rally_summary(rallies)
+        # The stored rally_count, the recording page (rally_summary.total) and
+        # the scouting report must agree, so all three come from these rallies.
+        rally_count = len(rallies)
         decisive = rally_summary["p1_wins"] + rally_summary["p2_wins"]
         print(
             f"[Rallies] {rally_summary['total']} rallies | "
