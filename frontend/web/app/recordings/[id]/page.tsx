@@ -418,7 +418,7 @@ export default function RecordingDetailPage() {
             Analyzing your recording.
           </p>
           <Prose className="text-ink-soft mb-5">
-            This page updates on its own. Processing takes about 15 minutes.
+            This page updates on its own. Processing takes about 5 to 10 minutes per minute of video.
           </Prose>
           <div className="w-full max-w-[360px]">
             <div className="h-[4px] rounded-full overflow-hidden bg-shade">
