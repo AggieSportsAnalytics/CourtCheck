@@ -26,6 +26,7 @@ NEW_MIGRATIONS=(
   20261223000000_matches_integrity.sql
   20261223000001_processing_attempts.sql
   20261223000002_maintenance.sql
+  20261224000000_processing_run_storage.sql
 )
 BASELINE=20260401000000_baseline_matches.sql
 NOT_IN_PRODUCTION=20260914000000_add_camera_id.sql
@@ -89,7 +90,7 @@ run -d cc_fresh -f "$TESTS/seed.sql"
 assertions cc_fresh fresh
 fingerprint cc_fresh "" fresh.txt
 
-step "fresh: re-applying the 2026-12-23 migrations changes nothing"
+step "fresh: re-applying the 2026-12-23 and later migrations changes nothing"
 apply cc_fresh "${new_migrations[@]}"
 fingerprint cc_fresh "" fresh_reapplied.txt
 same fresh.txt fresh_reapplied.txt "idempotent re-apply"
@@ -155,6 +156,7 @@ echo "ok: the concurrent upload failed its foreign key instead of orphaning a re
 
 step "rollback restores the pre-migration schema"
 apply cc_replica \
+  "$ROLLBACK/20261224000000_processing_run_storage.down.sql" \
   "$ROLLBACK/20261223000002_maintenance.down.sql" \
   "$ROLLBACK/20261223000001_processing_attempts.down.sql" \
   "$ROLLBACK/20261223000000_matches_integrity.down.sql"

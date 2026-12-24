@@ -108,9 +108,19 @@ def main() -> int:
         except AttemptSuperseded:
             pass
         assert stale.fail("late") is False
-        assert attempt.complete({"results_path": f"{DONE_MATCH}/processed.mp4", "fps": 30.0, "num_frames": 900,
+        run_video = f"{DONE_MATCH}/runs/{attempt_id}/processed.mp4"
+        outside = db.rpc("complete_match_processing", {"p_match_id": DONE_MATCH, "p_attempt_id": attempt_id,
+                                                       "p_results": {"results_path": f"{DONE_MATCH}/processed.mp4"}})
+        try:
+            outside.execute()
+            raise AssertionError("a result path outside the attempt's folder must be rejected")
+        except Exception as exc:  # postgrest.APIError
+            assert getattr(exc, "code", None) == "22023", exc
+        assert attempt.artifact_paths() == {f"{DONE_MATCH}/processed.mp4"}  # seeded legacy key, still referenced
+        assert attempt.complete({"results_path": run_video, "fps": 30.0, "num_frames": 900,
                                  "shots": [{"frame": 1}], "scouting_report": "1) Match Snapshot\nok."}) is True
-        assert attempt.complete({"results_path": f"{DONE_MATCH}/processed.mp4"}) is True  # lost-response retry path
+        assert attempt.complete({"results_path": run_video}) is True  # lost-response retry path
+        assert attempt.artifact_paths() == {run_video}
         row = db.table("matches").select("status, progress, shots, camera_id, camera_match").eq("id", DONE_MATCH).single().execute().data
         assert row == {"status": "done", "progress": 1, "shots": [{"frame": 1}], "camera_id": "uc_davis_court2",
                        "camera_match": {"best": None}}, row
@@ -131,7 +141,7 @@ def main() -> int:
         own = httpx.get(f"{base}/matches?select=user_id", headers={"Authorization": f"Bearer {user}"}).json()
         assert own and all(r["user_id"] == OWNER_B for r in own), own
         assert httpx.get(f"{base}/matches?select=id").status_code in (401, 403)  # anon
-        print("ok: worker contract via postgrest-py (claim, heartbeat, stale stop, complete, retry, metadata, reaper)")
+        print("ok: worker contract via postgrest-py (claim, heartbeat, stale stop, per-run paths, complete, retry, metadata, reaper)")
         print("ok: check_schema reports no drift against PostgREST's schema")
         print("ok: authenticated users cannot call RPCs and only see their own rows; anon is refused")
 

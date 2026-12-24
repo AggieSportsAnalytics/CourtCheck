@@ -37,6 +37,7 @@ NEW = [
     "20261223000000_matches_integrity.sql",
     "20261223000001_processing_attempts.sql",
     "20261223000002_maintenance.sql",
+    "20261224000000_processing_run_storage.sql",
 ]
 BASELINE = "20260401000000_baseline_matches.sql"
 NOT_IN_PRODUCTION = "20260914000000_add_camera_id.sql"
@@ -185,7 +186,8 @@ def main() -> int:
         print(f"    resulting messages: {changed}")
 
         print("Rolling back...")
-        for name in ["20261223000002_maintenance.down.sql", "20261223000001_processing_attempts.down.sql",
+        for name in ["20261224000000_processing_run_storage.down.sql",
+                     "20261223000002_maintenance.down.sql", "20261223000001_processing_attempts.down.sql",
                      "20261223000000_matches_integrity.down.sql"]:
             pg.file(ROLLBACK / name)
         assert pg.sql("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = "

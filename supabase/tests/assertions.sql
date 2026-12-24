@@ -221,7 +221,7 @@ BEGIN
   END;
 
   ASSERT public.complete_match_processing(c_match, a1, jsonb_build_object(
-    'results_path', c_match || '/processed.mp4', 'fps', 29.97, 'num_frames', 3000.0,
+    'results_path', c_match || '/runs/' || a1 || '/processed.mp4', 'fps', 29.97, 'num_frames', 3000.0,
     'shot_count', 20, 'rally_count', 7, 'bounce_count', 31, 'in_bounds_bounces', 25, 'out_bounds_bounces', 6,
     'forehand_count', 10, 'backhand_count', 7, 'serve_count', 3, 'scouting_report', 'report',
     'shots', jsonb_build_array(jsonb_build_object('frame', 1)), 'coverage_grid', NULL,
@@ -230,7 +230,7 @@ BEGIN
   ASSERT v_row.status = 'done' AND v_row.progress = 1 AND v_row.num_frames = 3000 AND v_row.shot_count = 20
      AND v_row.shots = '[{"frame": 1}]'::jsonb AND v_row.coverage_grid = '[]'::jsonb
      AND v_row.bounce_heatmap_path IS NULL AND v_row.processing_finished_at IS NOT NULL, 'completed row state';
-  ASSERT NOT public.complete_match_processing(c_match, a1, jsonb_build_object('results_path', c_match || '/processed.mp4')),
+  ASSERT NOT public.complete_match_processing(c_match, a1, jsonb_build_object('results_path', c_match || '/runs/' || a1 || '/processed.mp4')),
          'a finished attempt cannot complete twice';
   ASSERT NOT public.fail_match_processing(c_match, a1, 'late failure'), 'a finished attempt cannot fail the row';
   ASSERT (SELECT status FROM public.matches WHERE id = c_match) = 'done', 'late failure ignored';
@@ -239,7 +239,7 @@ BEGIN
   SELECT attempt_id INTO a2 FROM public.claim_match_processing(c_match, c_owner);
   ASSERT a2 IS NOT NULL AND a2 <> a1, 'new attempt id';
   ASSERT NOT public.report_match_progress(c_match, a1, 0.5, 'stale'), 'stale progress rejected';
-  ASSERT NOT public.complete_match_processing(c_match, a1, jsonb_build_object('results_path', c_match || '/processed.mp4')),
+  ASSERT NOT public.complete_match_processing(c_match, a1, jsonb_build_object('results_path', c_match || '/runs/' || a1 || '/processed.mp4')),
          'stale completion rejected';
   ASSERT NOT public.fail_match_processing(c_match, a1, 'stale failure'), 'stale failure rejected';
   ASSERT (SELECT processing_attempts FROM public.matches WHERE id = c_match) = 2, 'attempt counter';
@@ -257,6 +257,68 @@ BEGIN
   ASSERT NOT EXISTS (SELECT 1 FROM public.claim_match_processing('30000000-0000-4000-8000-000000000008', c_owner)),
          'no upload, no claim';
   RAISE NOTICE 'ok T5 attempt state machine';
+END
+$$;
+ROLLBACK;
+
+-- ===========================================================================
+-- T5b per-run result paths: a run publishes only files from its own folder,
+-- so a run superseded while uploading cannot replace its successor's files
+-- ===========================================================================
+BEGIN;
+SET LOCAL ROLE service_role;
+DO $$
+DECLARE
+  c_match CONSTANT uuid := '30000000-0000-4000-8000-000000000009';
+  c_owner CONSTANT uuid := 'bbbbbbbb-0000-4000-8000-000000000002';
+  a uuid;
+  b uuid;
+  v_before text;
+  v_bad jsonb;
+  v_row public.matches;
+BEGIN
+  SELECT results_path INTO v_before FROM public.matches WHERE id = c_match;
+  SELECT attempt_id INTO a FROM public.claim_match_processing(c_match, c_owner);
+  -- run A stops responding and is failed; the coach reprocesses (run B)
+  ASSERT public.fail_match_processing(c_match, a, 'Processing stopped responding.'), 'run A failed';
+  SELECT attempt_id INTO b FROM public.claim_match_processing(c_match, c_owner);
+  ASSERT b IS NOT NULL AND b <> a, 'run B claimed';
+
+  -- A's upload lands late: its completion changes nothing
+  ASSERT NOT public.complete_match_processing(c_match, a, jsonb_build_object(
+    'results_path', c_match || '/runs/' || a || '/processed.mp4')), 'late completion of run A rejected';
+  ASSERT (SELECT results_path FROM public.matches WHERE id = c_match) = v_before, 'row untouched by run A';
+
+  -- B may not publish files outside its own folder
+  FOREACH v_bad IN ARRAY ARRAY[
+    jsonb_build_object('results_path', c_match || '/runs/' || a || '/processed.mp4'),
+    jsonb_build_object('results_path', c_match || '/processed.mp4'),
+    jsonb_build_object('results_path', c_match || '/runs/' || b || '/'),
+    jsonb_build_object('results_path', c_match || '/runs/' || b || '/nested/processed.mp4'),
+    jsonb_build_object('results_path', c_match || '/runs/' || b || '/../' || a || '/processed.mp4'),
+    jsonb_build_object('results_path', gen_random_uuid() || '/runs/' || b || '/processed.mp4'),
+    jsonb_build_object('results_path', c_match || '/runs/' || b || '/processed.mp4',
+                       'bounce_heatmap_path', c_match || '/runs/' || a || '/bounce_heatmap.png')
+  ] LOOP
+    BEGIN
+      PERFORM public.complete_match_processing(c_match, b, v_bad);
+      RAISE EXCEPTION 'completion with % must be rejected', v_bad;
+    EXCEPTION WHEN invalid_parameter_value THEN NULL;
+    END;
+  END LOOP;
+  ASSERT (SELECT status FROM public.matches WHERE id = c_match) = 'processing', 'rejected completions changed nothing';
+
+  ASSERT public.complete_match_processing(c_match, b, jsonb_build_object(
+    'results_path',         c_match || '/runs/' || b || '/processed.mp4',
+    'bounce_heatmap_path',  c_match || '/runs/' || b || '/bounce_heatmap.png',
+    'player_heatmap_path',  NULL,
+    'player_shot_map_path', c_match || '/runs/' || b || '/player_shot_map.png')), 'run B publishes';
+  SELECT * INTO v_row FROM public.matches WHERE id = c_match;
+  ASSERT v_row.status = 'done' AND v_row.processing_attempt_id = b
+     AND v_row.results_path = c_match || '/runs/' || b || '/processed.mp4'
+     AND v_row.bounce_heatmap_path = c_match || '/runs/' || b || '/bounce_heatmap.png'
+     AND v_row.player_heatmap_path IS NULL, 'row references only run B''s files';
+  RAISE NOTICE 'ok T5b per-run result paths';
 END
 $$;
 ROLLBACK;
