@@ -18,6 +18,7 @@ deployed. Companion documents:
 | AI | `gpt-6.1-terra`, fallback `gpt-6-luna`, both verified live on the production OpenAI account. **Production Modal still calls `gpt-4o-mini`; deploy before 2027-01-14.** |
 | CV | 132 strokes were swing-detector noise. Four fixes; on 38 hand-labelled contacts, stroke precision 32% → 71%, recall 100% → 92%. Court and camera problems remain. |
 | End-to-end | The whole workflow (browser → Next.js API → Supabase → worker → pipeline → database → page) ran on a local stack: all 20 steps pass on the integrated branch. The pipeline and scouting report also ran on a Modal A10G with the production image. |
+| Long recordings | **Fixed in code.** Measured on the A10G, processing takes about 4.7× the video's length at 30 fps, so the 30-minute GPU timeout failed every recording over about 6 minutes, although uploads up to 15 minutes are accepted. The timeout is now 3 hours. |
 | Quality gates | Lint 24 errors → 0; npm advisories 2 → 0; CI now gates on ESLint, Ruff, and Conventional Commits; 7 skipped tests explained (private footage). |
 
 ## Execution plan and dependencies
@@ -234,6 +235,19 @@ endpoint answered 401 (wrong secret), 400 (bad payload), and 202 (valid), and
 the queued GPU job started. Failed jobs and reprocessing were tested end to
 end (above).
 
+**Long recordings:** a 2-minute 1080p clip (the end-to-end clip looped) took
+567 s on the A10G: 4.7× real time, with tracking (Pass 1) at about 8.6 frames
+per second. The GPU job's 30-minute timeout therefore failed every recording
+longer than about 6 minutes at 30 fps (3 minutes at 60 fps), while the upload
+page accepts 15 minutes; production has only recordings of 63 s or less so
+far. The timeout is now 3 hours (`fbe9c233`), enough for 15 minutes at 60 fps
+(about 2.4 hours), and the pages say "about 5 to 10 minutes per minute of
+video" instead of "about 15 minutes" (`c701cecb`). A 15-minute recording uses
+about 1.2 (30 fps) to 2.4 (60 fps) A10G-hours. If that is too slow or costly,
+profile Pass 1 or lower the upload cap (a product decision). The local
+end-to-end run predates these two commits; they change only the Modal
+timeout, comments, and page copy (checked by lint, types, tests, and build).
+
 **Fixes this testing produced:** FP16 on CPU (above); the CSP blocked any
 Supabase origin other than `*.supabase.co` (`ba7b1c12`); a finished recording
 whose summary columns still held the default `{}` crashed the recording page
@@ -282,7 +296,7 @@ apps, mobile layouts beyond the default viewport.
 | Area | Assessment |
 |---|---|
 | Database | Ready to migrate: procedure rehearsed on a copy of production, non-destructive, rollback tested. **Blocked** on the owner's `supabase login`. |
-| Backend | Ready to deploy after the database: guarded writes, per-run storage, async dispatch, GPU run verified. |
+| Backend | Ready to deploy after the database: guarded writes, per-run storage, async dispatch, input validation, a timeout sized for 15-minute recordings, GPU runs verified. |
 | Frontend | Ready to deploy after the database: build, lint, types, tests, end to end on a local stack. |
 | AI | Ready; must reach production through the Modal deploy before 2027-01-14. |
 | CV | Usable for MVP testing with caveats: stroke counts are approximate (precision 71% on the labelled set), and court-space statistics (bounces in/out, shot map, positions) are wrong whenever court detection misplaces the court, as on the new UC Davis camera angle. |
@@ -302,7 +316,9 @@ apps, mobile layouts beyond the default viewport.
    contains changes that were never committed, so compare before deploying).
 4. Product decisions: account-deletion policy; whether to reprocess or backfill
    older recordings; calibrating the new camera angle before coaches rely on
-   court-position statistics.
+   court-position statistics; whether up to 2.4 GPU-hours per 15-minute
+   recording is acceptable or the upload cap should be lower; the static
+   landing page still promises results "in about 15 minutes".
 
 ## H. Git status
 
@@ -375,15 +391,20 @@ apps, mobile layouts beyond the default viewport.
     list the run-publishing modules and local tooling in CLAUDE.md ·
     `2de5a09a` docs(audit): record which audit findings changed on 2026-12-24
     · `fd3cf7ef` docs(dev): point the local stack files at README "Local
-    development setup" · and the commit adding this report
+    development setup" · `25a437d4` docs(deployment): add the
+    production-readiness sprint report
+  - `fix/long-recording-timeout`: `fbe9c233` fix(processing): size the GPU job
+    timeout for the 15-minute upload cap · `c701cecb` fix(web): state
+    processing time per minute of video · and the commit adding the
+    long-recording findings to this report
   - Directly on the integration branch: `4281995c` style(cv): drop the extra
     blank line at the end of player_tracker.py (one-line hook fix)
 
-- **Commits:** 53 non-merge commits, plus the merge commits (one `--no-ff`
+- **Commits:** 56 non-merge commits, plus the merge commits (one `--no-ff`
   merge per branch, and merges that brought the integration branch into the
   end-to-end and docs branches while they were open).
-- **Files changed** (`git diff --stat anik..feature/courtcheck-production-readiness`,
-  before this report): 112 files, 5,667 insertions, 781 deletions.
+- **Files changed** (`git diff --stat anik..feature/courtcheck-production-readiness`):
+  115 files, 6,118 insertions, 794 deletions.
 - **Conventional Commits:** every commit on the branch matches
   `<type>(<scope>): <description>` (the CI check passes on `anik..HEAD`).
 - **Final test status** (integrated branch):
@@ -399,8 +420,8 @@ apps, mobile layouts beyond the default viewport.
 | `npm audit` / `pip-audit` (CI configuration) | 0 / 0 (1 documented exception) |
 | `pre-commit run --from-ref anik --to-ref HEAD` | Pass |
 | Conventional Commits check (CI pattern) on `anik..HEAD` | Pass |
-| End-to-end suite (local stack) | 20 of 20 steps pass |
-| A10G smoke run (`gpu_smoke.py`) | Pass |
+| End-to-end suite (local stack) | 20 of 20 steps pass (run before `fbe9c233` and `c701cecb`; see section E) |
+| A10G smoke runs (`gpu_smoke.py`) | Pass: 15-second clip in 83.5 s, 2-minute clip in 567 s |
 
 - **Uncommitted changes:** none.
 - **Production database:** not migrated; four migrations pending (section A).
