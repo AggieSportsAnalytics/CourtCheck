@@ -111,6 +111,15 @@ def test_parse_cleans_formatting_the_voice_rules_forbid():
     assert parsed["positioning_tendencies"] == "You stood 5-10 ft back mostly on the deuce side."
 
 
+def test_sections_ending_in_a_quote_still_end_a_sentence():
+    # The recording page reads a short line without . ! or ? as a heading, so an
+    # unpunctuated quoted cue would leave the coaching cue empty.
+    parsed = parse_report(json.dumps(dict(SECTIONS, one_line_adjustment='Say "step in"',
+                                          strengths='You called it "early."')))
+    assert parsed["one_line_adjustment"] == 'Say "step in".'
+    assert parsed["strengths"] == 'You called it "early."'
+
+
 @pytest.mark.parametrize("bad", [
     "not json",
     json.dumps(["a", "list"]),

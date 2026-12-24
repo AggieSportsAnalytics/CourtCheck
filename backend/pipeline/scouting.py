@@ -201,8 +201,9 @@ def _clean_section(text: Any) -> str:
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if not cleaned:
         raise InvalidReport("empty section")
-    # The recording page treats a short unpunctuated line as a heading.
-    if cleaned[-1] not in ".!?\"'":
+    # The recording page treats a short line without sentence punctuation as a
+    # heading (a cue like `Say "step in"` would vanish), so end on . ! or ?.
+    if not re.search(r"[.!?][\"'”’)]*$", cleaned):
         cleaned += "."
     return cleaned
 
