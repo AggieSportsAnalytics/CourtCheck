@@ -56,6 +56,38 @@ def test_input_contains_every_number_the_report_may_cite():
     assert "Far-court placement (P1 in-bounds shots): left 18, right 6" in text
     assert "Inside baseline: 9% | On baseline: 21.5% | 5-10 ft behind: 61% | 10+ ft behind: 8.5%" in text
     assert "Net approaches: 3 | Win rate on approaches: 66.7%" in text
+    assert "DATA CHECKS" not in text  # the counts agree
+
+
+def test_win_rate_is_na_when_no_rally_had_a_winner():
+    # build_rally_summary reports 0.0 when every rally was clipped by the
+    # recording or ended for an unknown reason; the recording page hides the
+    # rallies-won tile then, and the report must not read it as "won 0%".
+    undecided = {"total": 1, "avg_length": 9, "p1_win_rate": 0.0, "p1_wins": 0, "p2_wins": 0,
+                 "end_reasons": {"p1_winner": 1}}
+    assert "P1 rally win rate: N/A" in build_report_input(STATS, 30, 900, rally_summary=undecided)
+    lost_one = dict(undecided, p2_wins=1)
+    assert "P1 rally win rate: 0%" in build_report_input(STATS, 30, 900, rally_summary=lost_one)
+
+
+def test_counts_that_disagree_are_flagged_and_unreliable_ones_left_out():
+    # Production pattern: pose strokes far above the ball-tracked shots, and the
+    # legacy rally counter disagreeing with the rally state machine.
+    stats = {"forehand_count": 42, "backhand_count": 13, "serve_count": 4, "rally_count": 3, "shot_count": 12}
+    shots = [{"player": 1, "stroke": "forehand", "in": True}] * 6 + [{"player": 2, "in": True}] * 6
+    rally = {"total": 2, "avg_length": 29.5, "p1_win_rate": 0.0, "p1_wins": 0, "p2_wins": 1}
+    text = build_report_input(stats, 60, 2760, rally_summary=rally, shots=shots)
+    assert "Strokes (near player): unreliable" in text and "Forehand 42" not in text
+    assert "Avg rally length: unreliable" in text and "29.5" not in text
+    checks = text.split("=== DATA CHECKS ===\n")[1]
+    assert "stroke count (59) is more than double your tracked shots (6)" in checks
+    assert "rally counters disagree (2 and 3 rallies)" in checks
+
+
+def test_strokes_are_not_checked_without_ball_tracking():
+    # Rows processed before shots were stored have no tracked shots to compare.
+    text = build_report_input({"forehand_count": 31, "backhand_count": 17, "rally_count": 14}, 30, 18000, shots=[])
+    assert "Forehand 31, Backhand 17" in text and "DATA CHECKS" not in text
 
 
 def test_missing_data_renders_as_na_not_zero():
@@ -84,7 +116,7 @@ def test_invalid_values_are_sanitized_instead_of_crashing():
                               rally_summary={"total": "abc"}, shots=shots)
     assert "Player handedness: right." in text
     assert "Duration: N/A" in text
-    assert "Forehand 0, Backhand 7, Serve 0 (total 7)" in text
+    assert "Your stroke count (7) is more than double your tracked shots (1)" in text  # None, "7", -3 -> 0, 7, 0
     assert "Inside baseline: N/A" in text
     assert "(1 of 1 of your shots landed in)" in text
 

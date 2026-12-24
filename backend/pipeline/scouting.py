@@ -48,7 +48,9 @@ REPORT_SCHEMA: dict[str, Any] = {
     },
 }
 
-# Static, so it is identical across requests (prompt caching applies).
+# Static, so it is identical across requests. The whole prompt (~700 tokens) is
+# below the 1,024-token prompt-caching minimum, so every request is billed at
+# the uncached input rate.
 INSTRUCTIONS = """You are an assistant coach on a college tennis team writing notes for the head coach after watching one recording of one player. The player is the one closer to the camera (near side, P1).
 
 Write under 220 words in total across all six fields. Address the player as "you".
@@ -57,7 +59,8 @@ Voice: a coach talking courtside, not an analyst writing a report. Plain words. 
 Rules:
 - Use ONLY the numbers in the recording data. Never invent or compute a statistic, percentage, or count. Cite each number at most once; do not restate it in another field.
 - Call it a recording, never a match. A 2-minute clip is not a match.
-- If a stat is N/A, or the sample is under 5 rallies or under 10 shots, say the sample is small instead of drawing a conclusion from it.
+- Never estimate a stat shown as N/A. Where a field depends on one, say it was not measured; do not list the other N/A stats. If the sample is under 5 rallies or under 10 shots, say the sample is small instead of drawing a conclusion from it.
+- If there is a DATA CHECKS section, say in one plain sentence in match_snapshot which counts disagree, and draw no conclusions from the counts it calls unreliable or uncertain.
 - No praise words and no evaluation adverbs: never write remarkable, impressive, excellent, strong, solid, showcasing, demonstrating, notably, effectively, consistently, significantly.
 - No consulting verbs: never write leverage, capitalize, enhance, optimize, focus on, consider, aim to, strive.
 - No "this suggests" or "this indicates". State the observation, then the drill or the adjustment.
@@ -96,6 +99,24 @@ def _pct(value: Any) -> str:
 
 def _as_dict(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def _data_checks(stats: dict, rally_total: int, strokes: int, p1_shots: int) -> tuple[bool, list[str]]:
+    """Counts that measure the same thing but disagree (known computer-vision
+    issues: pose strokes far above the ball-tracked shots, two rally counters),
+    so the report says so instead of citing them as facts. Returns whether the
+    stroke counts, and the swing-based rally lengths, are unreliable."""
+    checks = []
+    shots_tracked = p1_shots > 0 or _finite(stats.get("shot_count")) is not None
+    strokes_unreliable = shots_tracked and strokes > 2 * p1_shots and strokes - p1_shots >= 3
+    if strokes_unreliable:
+        checks.append(f"Your stroke count ({strokes}) is more than double your tracked shots ({p1_shots}), "
+                      "so stroke counts and rally lengths are unreliable and are left out above.")
+    legacy_rallies = _finite(stats.get("rally_count"))
+    if rally_total and legacy_rallies is not None and _count(legacy_rallies) != rally_total:
+        checks.append(f"Two rally counters disagree ({rally_total} and {_count(legacy_rallies)} rallies), "
+                      "so the rally total is uncertain.")
+    return strokes_unreliable, checks
 
 
 def build_report_input(
@@ -151,11 +172,16 @@ def build_report_input(
         return f"{round(per_out[stroke] / total * 100)}%" if total else "N/A"
 
     rally_total = _count(rs.get("total"))
+    strokes_unreliable, checks = _data_checks(stats, rally_total, fh + bh + srv, p1_total)
     if rally_total:
         rallies = str(rally_total)
         avg_length = _finite(rs.get("avg_length"))
         avg_length_str = f"{round(avg_length, 1):g} shots" if avg_length is not None else "N/A"
-        win_rate = _pct(rs.get("p1_win_rate"))
+        if strokes_unreliable:
+            avg_length_str = "unreliable (see data checks)"
+        # 0.0 also means no rally had a winner (all clipped or unknown endings).
+        undecided = "p1_wins" in rs and "p2_wins" in rs and not _count(rs["p1_wins"]) + _count(rs["p2_wins"])
+        win_rate = "N/A" if undecided else _pct(rs.get("p1_win_rate"))
         reasons = _as_dict(rs.get("end_reasons"))
         end_reasons = ", ".join(f"{k.replace('_', ' ')} {_count(v)}" for k, v in reasons.items()) or "N/A"
     else:
@@ -169,6 +195,9 @@ def build_report_input(
     errors_line = (f"Errors (P1): total {_count(es.get('total'))}; long {_count(es.get('long'))}, "
                    f"wide {_count(es.get('wide'))}, net {_count(es.get('net_err'))}, "
                    f"missed returns {_count(es.get('missed_return'))}") if es else "Errors (P1): N/A"
+    strokes_line = ("unreliable (see data checks)" if strokes_unreliable
+                    else f"Forehand {fh}, Backhand {bh}, Serve {srv} (total {fh + bh + srv})")
+    checks_block = "\n=== DATA CHECKS ===\n" + "\n".join(checks) + "\n" if checks else ""
 
     return (
         f"Player handedness: {handedness}.\n\n"
@@ -176,7 +205,7 @@ def build_report_input(
         f"Duration: {duration}\n"
         f"Total rallies: {rallies} | Avg rally length: {avg_length_str} | P1 rally win rate: {win_rate}\n"
         f"Rally end reasons: {end_reasons}\n\n"
-        f"Strokes (near player): Forehand {fh}, Backhand {bh}, Serve {srv} (total {fh + bh + srv})\n"
+        f"Strokes (near player): {strokes_line}\n"
         f"Your shot accuracy (P1 shots only): {accuracy} ({p1_in} of {p1_total} of your shots landed in)\n"
         f"{errors_line}\n"
         f"Error rate by stroke: forehand {error_rate('forehand')}, backhand {error_rate('backhand')}, "
@@ -187,6 +216,7 @@ def build_report_input(
         f"5-10 ft behind: {_pct(ps.get('behind_5_10_pct'))} | 10+ ft behind: {_pct(ps.get('behind_10_plus_pct'))}\n\n"
         "=== NET GAME ===\n"
         f"{net_line}\n"
+        f"{checks_block}"
     )
 
 
