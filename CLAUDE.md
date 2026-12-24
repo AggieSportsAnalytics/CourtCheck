@@ -21,7 +21,7 @@ This is a full-stack monorepo with two main components:
 ### Backend (`/backend`)
 - **Language**: Python 3.10
 - **Deployment**: Modal serverless platform with GPU (A10G)
-- **Entry Point**: `backend/app.py` - Modal function that downloads video from Supabase, runs pipeline, uploads results
+- **Entry Point**: `backend/app.py` - Modal app with two functions: the `process_video` web endpoint (CPU; checks the webhook secret and payload, queues the job, answers 202) and the `process_recording` GPU job (downloads the video from Supabase, runs the pipeline as the claimed attempt)
 - **Core Pipeline**: `backend/pipeline/run.py` - Two-pass video processing (tracking, then drawing)
 - **Dependencies**: PyTorch, Ultralytics (YOLO), OpenCV, CatBoost, FastAPI
 

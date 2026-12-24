@@ -26,7 +26,7 @@ no sensors or special equipment: upload an MP4 and read the analysis minutes lat
 Browser ──▶ Next.js on Vercel (UI + /api routes) ──▶ Supabase (Postgres, Auth, Storage)
               │  1. create-upload: row + signed upload URL       ▲
               │  2. browser PUTs the video to Storage            │ progress, results
-              │  3. trigger-process: claim an attempt ──▶ Modal (A10G GPU, FastAPI webhook)
+              │  3. trigger-process: claim an attempt ──▶ Modal webhook (CPU) ──queues──▶ GPU job (A10G)
               ▼                                          CV pipeline → OpenAI → Storage
           polls /api/status until done
 ```
@@ -38,10 +38,12 @@ Browser ──▶ Next.js on Vercel (UI + /api routes) ──▶ Supabase (Postg
   atomic database functions keyed by a per-run *attempt id*, so duplicate or
   stale runs cannot overwrite each other; a `pg_cron` job fails runs that stop
   responding and expires abandoned uploads. See [`supabase/README.md`](supabase/README.md).
-- **Processing** (`backend/`): a Modal web endpoint (`backend/app.py`) validates
-  the webhook secret, downloads the video, and runs `backend/pipeline/run.py`,
-  which uploads the rendered video and heatmaps and writes all results in one
-  database call.
+- **Processing** (`backend/`): a small Modal web endpoint (`process_video` in
+  `backend/app.py`) checks the webhook secret and the payload, queues the GPU
+  job, and answers `202` within seconds. The GPU job (`process_recording`)
+  downloads the video and runs `backend/pipeline/run.py`, which uploads the
+  rendered video and heatmaps into the run's own Storage folder and writes all
+  results in one database call.
 
 ## 4. Technology stack
 
@@ -58,7 +60,7 @@ Browser ──▶ Next.js on Vercel (UI + /api routes) ──▶ Supabase (Postg
 
 ```
 backend/
-  app.py              Modal app: image, secrets, POST webhook
+  app.py              Modal app: webhook (validates, queues) + GPU job; images, secrets
   pipeline/           run.py (orchestration), attempts.py (DB writes), scouting.py (AI report),
                       storage.py (uploads), rallies.py, config.py (all tunables + model choice)
   models/ vision/     model wrappers; homography, drawing, heatmaps, camera identification
@@ -203,7 +205,11 @@ on pushes to `main`.
 2. **Frontend** — Vercel builds `frontend/web` from `main`; set the variables in section 7.
 3. **Backend** — `modal deploy backend/app.py` (secrets `supabase-secrets`,
    `openai-secrets`, `webhook-secret` must exist; weights must be in `backend/weights/`).
-   Set the Vercel `MODAL_FUNCTION_URL` to the deployed endpoint.
+   Set the Vercel `MODAL_FUNCTION_URL` to the deployed endpoint. Deploy after
+   the frontend: the webhook rejects requests without the attempt id that
+   `/api/trigger-process` sends since 2026-12-23, while the new frontend still
+   works with the previous webhook (it waits up to 25 s for an answer and then
+   leaves the run to the worker).
 
 ## 15. Known limitations
 
