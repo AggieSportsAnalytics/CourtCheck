@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { removeRecordingFiles } from "@/lib/storage/recordingFiles";
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { checkRateLimit, rateLimitResponse, clientIp } from '@/lib/ratelimit';
@@ -315,10 +316,10 @@ export async function DELETE(
 
     const { id } = await params;
 
-    // Fetch row first to get storage paths and verify ownership
+    // Fetch the row first to verify ownership
     const { data, error: fetchError } = await supabaseAdmin
       .from("matches")
-      .select("id, input_path, results_path, bounce_heatmap_path, player_heatmap_path, player_shot_map_path")
+      .select("id")
       .eq("id", id)
       .eq("user_id", user.id)
       .single();
@@ -339,31 +340,9 @@ export async function DELETE(
       return NextResponse.json({ error: "Failed to delete" }, { status: 500 });
     }
 
-    // DB row is gone — clean up storage files (non-blocking: log errors but don't return 500)
-    if (data.input_path) {
-      const { error: rawError } = await supabaseAdmin.storage
-        .from("raw-videos")
-        .remove([data.input_path]);
-      if (rawError) {
-        console.error("Storage cleanup error (raw-videos):", rawError);
-      }
-    }
-
-    const resultsPaths = [
-      data.results_path,
-      data.bounce_heatmap_path,
-      data.player_heatmap_path,
-      data.player_shot_map_path,
-    ].filter(Boolean) as string[];
-
-    if (resultsPaths.length > 0) {
-      const { error: resultsError } = await supabaseAdmin.storage
-        .from("results")
-        .remove(resultsPaths);
-      if (resultsError) {
-        console.error("Storage cleanup error (results):", resultsError);
-      }
-    }
+    // DB row is gone — remove every file the recording owns (its upload and all
+    // processing runs' results). Non-blocking: errors are logged, not returned.
+    await removeRecordingFiles(supabaseAdmin, [data.id]);
 
     return new NextResponse(null, { status: 204 });
   } catch (e) {
