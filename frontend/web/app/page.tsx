@@ -157,8 +157,8 @@ export default function DashboardPage() {
 
   const greetingPrefix = greetingFor(now.getHours());
 
-  const players = playersRes?.players ?? [];
-  const recordings = recordingsRes?.recordings ?? [];
+  const players = useMemo(() => playersRes?.players ?? [], [playersRes]);
+  const recordings = useMemo(() => recordingsRes?.recordings ?? [], [recordingsRes]);
 
   const isEmpty = !loading && players.length === 0 && recordings.length === 0;
 
