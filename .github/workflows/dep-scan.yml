@@ -50,6 +50,10 @@ jobs:
       #   PYSEC-2026-89   markdown HTML parser DoS; we don't parse untrusted
       #                            markdown on the backend (frontend uses
       #                            rehype-sanitize on GPT scouting reports)
+      #   CVE-2026-137940 pillow   ImageMath integer divide/modulo crash on a
+      #                            crafted 32-bit TIFF; no fix released (2026-12-24).
+      #                            We never call ImageMath or read user TIFFs
+      #                            (videos are decoded by OpenCV)
       - name: Audit requirements.txt
         run: |
           pip-audit -r requirements.txt --strict \
@@ -65,6 +69,7 @@ jobs:
             --ignore-vuln PYSEC-2025-197 \
             --ignore-vuln PYSEC-2025-210 \
             --ignore-vuln PYSEC-2026-139 \
-            --ignore-vuln PYSEC-2026-89
+            --ignore-vuln PYSEC-2026-89 \
+            --ignore-vuln CVE-2026-137940
       - name: Audit requirements-annotation.txt
-        run: pip-audit -r requirements-annotation.txt --strict --ignore-vuln PYSEC-2026-89
+        run: pip-audit -r requirements-annotation.txt --strict --ignore-vuln PYSEC-2026-89 --ignore-vuln CVE-2026-137940

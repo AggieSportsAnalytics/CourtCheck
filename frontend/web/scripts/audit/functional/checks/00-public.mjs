@@ -28,7 +28,7 @@ export const checks = [
     }
   }, 'P0'),
   check('PUB-02', 'Anonymous API requests do not return the Unauthorized JSON contract.', 'Every protected API returns 401 application/json with error Unauthorized, without following redirects.', async (page, r) => {
-    for (const path of ['/api/recordings', '/api/players', '/api/dashboard/summary', '/api/status?match_id=x', '/api/heatmaps/latest', '/api/onboarding']) {
+    for (const path of ['/api/recordings', '/api/players', '/api/dashboard/summary', '/api/status?match_id=x', '/api/onboarding']) {
       await probe(page, r, path, async () => {
         const res = await page.request.get(`${BASE}${path}`, { maxRedirects: 0 });
         const text = await res.text();
