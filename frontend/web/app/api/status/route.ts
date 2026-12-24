@@ -45,25 +45,12 @@ export async function GET(req: Request) {
     }
 
     // Filter by user_id to ensure users can only access their own matches
-    // Pre-migration safety: drop optional columns from the select and retry if
-    // they aren't on the schema yet, so the upload flow stays responsive while
-    // a migration is being applied.
-    let { data, error } = await supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from("matches")
       .select("status, results_path, progress, processing_stage, error, user_id")
       .eq("id", match_id)
       .eq("user_id", user.id)
       .single();
-    if (error && typeof error.message === "string" && error.message.includes("does not exist")) {
-      const retry = await supabaseAdmin
-        .from("matches")
-        .select("status, results_path, progress, error, user_id")
-        .eq("id", match_id)
-        .eq("user_id", user.id)
-        .single();
-      data = retry.data as typeof data;
-      error = retry.error;
-    }
 
     if (error || !data) {
       return NextResponse.json({ error: "data from Supabase not found" }, { status: 404 });

@@ -93,22 +93,11 @@ export async function POST(req: Request) {
       player_id: playerId,
     };
     if (customName) insertRow.name = customName;
+    if (matchDate) insertRow.match_date = matchDate;
     const { error: insertError } = await supabaseAdmin.from("matches").insert([insertRow]);
     if (insertError) {
       console.error('Recording insert failed', insertError);
       return NextResponse.json({ error: 'We could not create the recording. Try the upload again.' }, { status: 500 });
-    }
-
-    // match_date column may not exist on the matches table. Attempt a follow-up
-    // update so a missing column doesn't break the insert.
-    if (matchDate) {
-      const { error: matchDateError } = await supabaseAdmin
-        .from("matches")
-        .update({ match_date: matchDate })
-        .eq("id", match_id);
-      if (matchDateError) {
-        console.warn("match_date update skipped:", matchDateError.message);
-      }
     }
 
     // generate signed PUT URL for direct upload (1 hour)
