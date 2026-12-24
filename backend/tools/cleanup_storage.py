@@ -3,9 +3,11 @@
 Dry-run by default: prints exactly what would change and exits. Pass --apply to execute.
 
 Tiers (each opt-in via a flag so the safe set can run alone):
-  --safe        orphan result files (no match row), pending rows older than 2 days that never
-                received an upload, processing rows with no activity for 2 days (marked failed),
-                raw videos of failed rows
+  --safe        orphan result files (no match row), result files a recording no longer references
+                (left by a worker killed mid-upload; the in-flight run's folder and files younger
+                than a day are kept), pending rows older than 2 days that never received an
+                upload, processing rows with no activity for 2 days (marked failed), raw videos
+                of failed rows
   --raw-older N delete raw-videos for `done` matches older than N days (raw is only needed
                 to reprocess; the rendered results stay)
   --match ID..  delete specific matches entirely (row + raw + results)
@@ -24,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -31,10 +34,14 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from backend.pipeline.artifacts import ARTIFACT_COLUMNS
+
 BUCKET_RAW = "raw-videos"
 BUCKET_RESULTS = "results"
 STALE_PROCESSING_DAYS = 2
+UNREFERENCED_GRACE = timedelta(days=1)
 PAGE = 1000
+_TS_FRACTION = re.compile(r"\.(\d+)")
 
 
 def _load_env() -> tuple[str, str]:
@@ -81,7 +88,7 @@ class Client:
                 if obj.get("id") is None:
                     out.extend(self.list_objects(bucket, name))
                 else:
-                    out.append((name, (obj.get("metadata") or {}).get("size") or 0, (obj.get("created_at") or "")[:10]))
+                    out.append((name, (obj.get("metadata") or {}).get("size") or 0, obj.get("created_at") or ""))
             if len(rows) < PAGE:
                 return out
             offset += PAGE
@@ -95,8 +102,43 @@ def _mb(n: int) -> str:
     return f"{n / 1e6:7.1f} MB"
 
 
+def _parse_ts(value: str) -> datetime | None:
+    """Parse a Storage/PostgREST timestamp (any fractional-second precision)."""
+    if not value:
+        return None
+    value = _TS_FRACTION.sub(lambda m: "." + m.group(1)[:6].ljust(6, "0"), value.replace("Z", "+00:00"), count=1)
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _unreferenced_results(by_id: dict, results: list[tuple[str, int, str]],
+                          now: datetime) -> list[tuple[str, int]]:
+    """Result files inside an existing recording's folder that its row does not
+    reference: what a worker killed mid-upload, or a failed clean-up after a
+    reprocess, leaves behind. Files of the attempt that is processing right now
+    and anything younger than UNREFERENCED_GRACE are kept."""
+    stale = []
+    for name, size, created in results:
+        match_id = name.split("/")[0]
+        row = by_id.get(match_id)
+        if row is None or name in {row.get(c) for c in ARTIFACT_COLUMNS}:
+            continue  # orphan folders have their own rule; referenced files are never touched
+        attempt = row.get("processing_attempt_id")
+        if row["status"] == "processing" and attempt and name.startswith(f"{match_id}/runs/{attempt}/"):
+            continue
+        created_at = _parse_ts(created)
+        if created_at is None or now - created_at < UNREFERENCED_GRACE:
+            continue
+        stale.append((name, size))
+    return stale
+
+
 def _plan(client: Client, args) -> list[dict]:
-    matches = client.call("GET", "/rest/v1/matches?select=id,status,created_at,updated_at,name,input_path&limit=1000")
+    columns = ",".join(["id", "status", "created_at", "updated_at", "name", "input_path",
+                        "processing_attempt_id", *ARTIFACT_COLUMNS])
+    matches = client.call("GET", f"/rest/v1/matches?select={columns}&limit=1000")
     by_id = {m["id"]: m for m in matches}
     raw = client.list_objects(BUCKET_RAW)
     results = client.list_objects(BUCKET_RESULTS)
@@ -108,6 +150,11 @@ def _plan(client: Client, args) -> list[dict]:
         if orphan:
             actions.append({"kind": "delete_objects", "bucket": BUCKET_RESULTS, "names": [n for n, _ in orphan],
                             "bytes": sum(s for _, s in orphan), "why": "result files whose match row no longer exists"})
+        unreferenced = _unreferenced_results(by_id, results, datetime.now(timezone.utc))
+        if unreferenced:
+            actions.append({"kind": "delete_objects", "bucket": BUCKET_RESULTS,
+                            "names": [n for n, _ in unreferenced], "bytes": sum(s for _, s in unreferenced),
+                            "why": "result files their recording no longer references (replaced or abandoned runs)"})
         cutoff = (datetime.now(timezone.utc) - timedelta(days=STALE_PROCESSING_DAYS)).isoformat()
         # Staleness is the last write to the row, not the upload date: a reprocess
         # of an old recording is live even though its created_at is old.
