@@ -568,4 +568,3 @@ class PlayerTracker:
             filtered_poses.append(new_kps)
 
         return filtered_players, filtered_poses
-
