@@ -73,4 +73,4 @@ export const checks = [
     });
   }, 'P2'),
 ];
-export default async function (args) { await runModule(args, checks, area); }
+export default async function runA11yChecks(args) { await runModule(args, checks, area); }

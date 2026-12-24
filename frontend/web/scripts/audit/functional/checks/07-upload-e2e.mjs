@@ -169,4 +169,4 @@ export const checks = [
 ];
 // Processing waits legitimately run up to twenty minutes; everything else keeps the default ceiling.
 for (const c of checks) if (c.id === 'E2E-03' || c.id === 'E2E-07') c.timeoutMs = LONG_CHECK_TIMEOUT;
-export default async function (args) { await runModule(args, checks, area, { drifts: args.shared.skipUpload || args.shared.resumed ? [] : drifts }); }
+export default async function runUploadE2eChecks(args) { await runModule(args, checks, area, { drifts: args.shared.skipUpload || args.shared.resumed ? [] : drifts }); }

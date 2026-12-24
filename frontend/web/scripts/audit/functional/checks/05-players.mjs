@@ -73,4 +73,4 @@ export const checks = [
   }),
   check('PLY-06', 'Player list or profile overflows or logs errors.', 'Both list and Kaia profile pass all four viewports.', (page, r) => viewportChecks(page, r, ['/players', `/players/${FIXTURES.playerLeft}`])),
 ];
-export default async function (args) { await runModule(args, checks, area, { drifts }); }
+export default async function runPlayersChecks(args) { await runModule(args, checks, area, { drifts }); }

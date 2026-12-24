@@ -30,4 +30,4 @@ export const checks = [
     }
   }),
 ];
-export default async function (args) { await runModule(args, checks, area); }
+export default async function runCleanupChecks(args) { await runModule(args, checks, area); }
