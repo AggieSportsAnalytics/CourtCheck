@@ -14,6 +14,11 @@ import { cookies } from 'next/headers';
 import { after } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase/server';
 import { checkRateLimit, clientIp, rateLimitResponse } from '@/lib/ratelimit';
+import { dispatchProcessing } from '@/lib/processing/dispatch';
+
+// The dispatch below runs after the response and may wait up to 25 s for the
+// Modal webhook (lib/processing/dispatch.ts); allow it on every Vercel plan.
+export const maxDuration = 60;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const START_FAILED = 'We could not start processing. Press Reprocess to try again.';
@@ -126,38 +131,25 @@ export async function POST(req: Request) {
       );
     }
 
-    // Modal holds the connection for the entire pipeline. Keep the dispatch
-    // alive after the response, but treat our probe timeout as expected.
-    const TRIGGER_PROBE_MS = 8000;
-    after(async () => {
-      const probe = new AbortController();
-      const probeTimer = setTimeout(() => probe.abort(), TRIGGER_PROBE_MS);
-      try {
-        const res = await fetch(process.env.MODAL_FUNCTION_URL!, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${process.env.MODAL_WEBHOOK_SECRET}`,
-          },
-          body: JSON.stringify({ file_key, match_id, attempt_id }),
-          signal: probe.signal,
-        });
-        if (!res.ok) throw new Error(`Modal rejected trigger (${res.status})`);
-      } catch (err) {
-        if (probe.signal.aborted) return;
-        console.error('Modal dispatch failed', err);
-        // Only fails this attempt, and only if its worker never reported in.
-        const { error: updateError } = await supabaseAdmin.rpc('fail_match_processing', {
-          p_match_id: match_id,
-          p_attempt_id: attempt_id,
-          p_error: START_FAILED,
-          p_only_if_unstarted: true,
-        });
-        if (updateError) console.error('Modal failure status update failed', updateError);
-      } finally {
-        clearTimeout(probeTimer);
-      }
-    });
+    // Queue the GPU job after responding. The webhook answers 202 within
+    // seconds; an error answer fails this attempt at once (only if its worker
+    // never reported in), and no answer leaves it to the worker or the reaper.
+    after(() => dispatchProcessing(
+      { file_key, match_id, attempt_id },
+      {
+        url: process.env.MODAL_FUNCTION_URL,
+        secret: process.env.MODAL_WEBHOOK_SECRET,
+        failAttempt: async () => {
+          const { error: updateError } = await supabaseAdmin.rpc('fail_match_processing', {
+            p_match_id: match_id,
+            p_attempt_id: attempt_id,
+            p_error: START_FAILED,
+            p_only_if_unstarted: true,
+          });
+          if (updateError) console.error('Modal failure status update failed', updateError);
+        },
+      },
+    ));
 
     return Response.json({ status: 'ok' });
   } catch (e) {
