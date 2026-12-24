@@ -100,6 +100,9 @@ class PlayerTracker:
         # dropout so videos that never lose the near player pay nothing.
         self._model_path = model_path
         self._device = device
+        # FP16 only on the GPU: on a CPU, half-precision convolutions fall back
+        # to PyTorch's slow single-threaded kernels (minutes per frame at 1920).
+        self._half = device == 'cuda'
         self._recovery_model = None
         # Monotonic so each recovered detection gets a globally-unique id and
         # never accumulates a near-vote that could outrank the real tracked
@@ -119,7 +122,8 @@ class PlayerTracker:
                             columns are (x, y, confidence)
                             or None if the model did not return keypoints.
         """
-        results = self.model.track(frame, persist=True, verbose=False, conf=self.conf, iou=0.45, half=True, imgsz=self.imgsz)[0]
+        results = self.model.track(frame, persist=True, verbose=False, conf=self.conf, iou=0.45,
+                                   half=self._half, imgsz=self.imgsz)[0]
         id_name_dict = results.names
 
         player_dict: dict[int, list] = {}
@@ -263,7 +267,7 @@ class PlayerTracker:
                 if self._device == 'cuda':
                     self._recovery_model.to(self._device)
             pred = self._recovery_model.predict(
-                frame, verbose=False, conf=self.conf, half=True, imgsz=self.imgsz
+                frame, verbose=False, conf=self.conf, half=self._half, imgsz=self.imgsz
             )[0]
             pred_kps = None
             if pred.keypoints is not None and pred.keypoints.data is not None:
