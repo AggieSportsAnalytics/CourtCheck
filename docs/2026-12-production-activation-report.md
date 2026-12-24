@@ -4,19 +4,19 @@ Activation of the production-readiness release
 (`feature/courtcheck-production-readiness`, see
 [the sprint report](2026-12-24-production-readiness-sprint.md)).
 
-**Outcome: blocked before any production change.** Three steps need the
-account owner in a browser (Modal token approval, `supabase login`,
-`gh auth login`), and the owner was not available. The production database,
-`main`, Vercel production, and Modal production are exactly as they were
-before this activation. Everything that does not need those logins is done,
-and the remaining steps are listed in order at the end.
+**Outcome: blocked before any production change.** The owner approved a new
+Modal token at 15:45 PST. Still waiting on the owner: `supabase login`,
+`gh auth login`, and revoking the exposed Modal tokens in the dashboard. The
+production database, `main`, Vercel production, and Modal production are
+exactly as they were before this activation. Everything that does not need
+those steps is done, and the remaining steps are listed in order at the end.
 
 ## Status
 
 | Step | Status | Result |
 |---|---|---|
 | Inspect authentication | Completed | Git push credentials and the Vercel CLI (`amaj-4063`) work. GitHub CLI, Supabase CLI: not logged in. Modal: the exposed tokens are still the active ones. |
-| Rotate the Modal token | **Blocked** | A new-token request was opened for the owner to approve; nobody approved it, so it was cancelled. Both exposed tokens are still valid. |
+| Rotate the Modal token | **Partly done** | New `courtcheck` token created, verified, and active since 15:45 PST. The two exposed tokens still authenticate (checked 15:48 PST) until revoked in the dashboard. |
 | Supabase CLI login | **Blocked** | Only the owner can run `supabase login`. |
 | Production database migration | Not attempted | Needs the Supabase login. Production checked read-only (below). |
 | Release checks | Completed | All pass, including CI replicated on Python 3.10 (one CI break found and fixed). |
@@ -35,10 +35,16 @@ and the remaining steps are listed in order at the end.
   created 2026-09-12, workspace `courtcheck`) and `anikmajumdar`
   (`ak-AGCP…2gC`, created 2026-06-17, personal workspace). Modal creates tokens
   only in a browser (the `modal token new` approval page or the dashboard) and
-  revokes them only in the dashboard; the CLI has no revoke command. The
-  approval request (code 457-23J) was not approved and has been cancelled.
-  **Both exposed tokens are still active.** No token value appeared in any
-  output, commit, or report.
+  revokes them only in the dashboard; the CLI has no revoke command.
+  - 12:5x PST: the first approval request (code 457-23J) went unanswered and
+    was cancelled.
+  - 15:45 PST: at the owner's request a new request (code V4F-MBQ) was sent and
+    approved. The new token `ak-tOda…uII` is now the `courtcheck` profile's
+    token; Modal verified it, and it can see the deployed `tennis-modal` app.
+  - 15:48 PST: **the old `courtcheck` token still authenticates**, so it has
+    not been revoked yet; `ak-AGCP…2gC` was not rotated either.
+
+  No token value appeared in any output, commit, or report.
 - **Supabase.** `supabase projects list`: "Access token not provided". The CLI
   refuses to log in on behalf of a person. No other route to the database was
   used (for example a password from Vercel's environment); the migration
@@ -237,19 +243,22 @@ measured).
 
   The app's own pages say "about 5 to 10 minutes per minute of video".
 - **Account deletion policy:** still undecided; unchanged by the release.
-- **Modal tokens:** both exposed tokens remain valid until revoked.
+- **Modal tokens:** both exposed tokens remain valid until revoked; the
+  deployment itself will use the new token.
 
 ## 9. What is needed, in order
 
-1. **Owner, about 5 minutes, in a terminal in the repository:**
-   ```bash
-   .venv/bin/modal token new --profile courtcheck   # approve in the browser, workspace "courtcheck"
-   supabase login
-   gh auth login -h github.com -p https -w          # an account that can merge into AggieSportsAnalytics/CourtCheck
-   ```
-   Then, in the Modal dashboard (Settings → API Tokens), revoke `ak-b8zw…Rzn`
-   in the `courtcheck` workspace, and `ak-AGCP…2gC` in `anikmajumdar` (re-run
-   `modal token new --profile anikmajumdar` if that profile is still used).
+1. **Owner, about 5 minutes:**
+   - Modal dashboard → `courtcheck` workspace → Settings → API Tokens: revoke
+     `ak-b8zw…Rzn` (created 2026-09-12). Keep `ak-tOda…uII` (created
+     2026-12-24 15:45), the new one. In `anikmajumdar`, revoke `ak-AGCP…2gC`
+     and, if that profile is still used, run
+     `.venv/bin/modal token new --profile anikmajumdar`.
+   - In a terminal in the repository:
+     ```bash
+     supabase login
+     gh auth login -h github.com -p https -w   # an account that can merge into AggieSportsAnalytics/CourtCheck
+     ```
 2. **Then the agent (or the owner) continues, in this order:**
    1. Migrate: the commands in `supabase/README.md`, "Applying migrations to
       production" (`supabase link`, snapshot, `migration repair` of the 20
