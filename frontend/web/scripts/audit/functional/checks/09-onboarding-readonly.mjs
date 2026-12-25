@@ -27,4 +27,4 @@ export const checks = [
     assert(!directClone || warns || !await picker.isEnabled(), 'Onboarded user can click Use UC Davis to POST/cloned roster immediately, with no duplication warning. No template clicked.');
   }),
 ];
-export default async function (args) { await runModule(args, checks, area); }
+export default async function runOnboardingReadonlyChecks(args) { await runModule(args, checks, area); }

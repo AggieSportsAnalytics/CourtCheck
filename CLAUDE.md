@@ -2,6 +2,10 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Engineering Standards
+
+[CONTRIBUTING.md](CONTRIBUTING.md) is the source of truth for how changes are made here: branch naming, Conventional Commits (`<type>(<scope>): <description>`), code review, the Definition of Done, and the rules for testing, types, error handling, security, database migrations, APIs, and documentation. Follow it; this file only adds architecture and commands. Never commit to `main`, push, deploy, or write production data unless explicitly asked.
+
 ## Always-Active Skills
 
 These skills must be followed at all times, without exception:
@@ -21,7 +25,7 @@ This is a full-stack monorepo with two main components:
 ### Backend (`/backend`)
 - **Language**: Python 3.10
 - **Deployment**: Modal serverless platform with GPU (A10G)
-- **Entry Point**: `backend/app.py` - Modal function that downloads video from Supabase, runs pipeline, uploads results
+- **Entry Point**: `backend/app.py` - Modal app with two functions: the `process_video` web endpoint (CPU; checks the webhook secret and payload, queues the job, answers 202) and the `process_recording` GPU job (downloads the video from Supabase, runs the pipeline as the claimed attempt)
 - **Core Pipeline**: `backend/pipeline/run.py` - Two-pass video processing (tracking, then drawing)
 - **Dependencies**: PyTorch, Ultralytics (YOLO), OpenCV, CatBoost, FastAPI
 
@@ -31,7 +35,7 @@ This is a full-stack monorepo with two main components:
   - `court_line_detector.py` - Court keypoint detection network
   - `bounce_detector.py` - CatBoost-based bounce detection
   - `stroke_detector.py` - Stroke/action recognition
-  - `player_tracker.py` - YOLOv8x player detection and tracking with player filtering
+  - `player_tracker.py` - YOLOv8m-pose player detection, tracking, and keypoints with player filtering
 - `backend/vision/` - Computer vision utilities:
   - `homography.py` - Court perspective transformation
   - `court_reference.py` - Reference court diagram generation
@@ -40,34 +44,39 @@ This is a full-stack monorepo with two main components:
   - `postprocess.py` - Post-processing utilities
 - `backend/pipeline/` - Pipeline orchestration:
   - `run.py` - Main pipeline execution
+  - `attempts.py` - All database writes for one processing attempt (guarded by the attempt id)
+  - `artifacts.py` - Per-run Storage layout (`results/<match id>/runs/<attempt id>/`) and clean-up of replaced files
+  - `publish.py` - Uploads a run's files into its own folder, then completes the recording in one guarded call
+  - `scouting.py` - AI scouting report (Responses API, Structured Outputs)
   - `storage.py` - Supabase integration, video upload/download, ffmpeg streamable conversion
-  - `config.py` - Configuration
+  - `config.py` - Configuration, including the only place the scouting-report model is named
 
 **Model Weights**: Stored in `backend/weights/` (not checked into git). Required files:
-- `tracknet_weights.pt` - Ball detection YOLO model
+- `tracknet_v2_official.pt` - Ball detection (TrackNet)
+- `inpaint_net_weights.pt` - Ball trajectory gap filling (InpaintNet)
 - `keypoints_model.pth` - Court keypoint detection model
-- `bounce_detection_weights.cbm` - CatBoost bounce model
-- `stroke_classifier_weights.pth` - Stroke recognition model
-- `yolov8x.pt` - YOLOv8x player detection model (auto-downloads on first run)
+- `bounce_detection_weights_ucd.cbm` - CatBoost bounce model (UC Davis retrain)
+- `stroke_classifier_tcn.pt` - Pose-based stroke classifier (`stroke_classifier_weights.pth` is the optional legacy fallback)
+- `yolov8m-pose.pt` - Player detection + pose (auto-downloads on first run)
 
 ### Frontend (`/frontend/web`)
 - **Framework**: Next.js 16 (React 19) with TypeScript
 - **UI**: shadcn/ui components with Tailwind CSS
 - **Routing**: App Router (Next.js 13+ pattern)
-- **State**: React Hook Form with Zod validation
-- **Data**: Supabase client for database and storage
+- **Data fetching**: SWR hooks in `lib/hooks/useApiData.ts` calling the app's own `/api` routes
+- **Data access**: API routes authenticate with the user's session, then use the service-role client (`lib/supabase/server.ts`) with an explicit owner filter; the browser client is used for auth only
 
 **Page Routes**:
 - `/` - Dashboard (main page)
 - `/upload` - Video upload interface
 - `/recordings` - View processed recordings list
-- `/recordings/[id]` - Watch processed video with heatmaps
-- `/match-stats` - Match statistics
-- `/overall-stats` - Overall player statistics
-- `/opponents` - Opponent analysis
-- `/settings` - User settings
-- `/api/recordings` - Recordings list API
-- `/api/recordings/[id]` - Single recording API (returns signed URLs for video + heatmaps)
+- `/recordings/[id]` - Watch processed video with heatmaps, shot map, rallies, scouting report
+- `/players`, `/players/[id]` - Roster and player profiles
+- `/profile`, `/settings`, `/onboarding` - Account pages
+- `/api/create-upload`, `/api/trigger-process`, `/api/status` - Upload and processing (trigger-process claims a processing attempt atomically)
+- `/api/recordings`, `/api/recordings/[id]` - Recordings list and detail (detail signs video + heatmap URLs)
+- `/api/players`, `/api/players/[id]` - Roster CRUD (player delete runs the `delete_player` database function)
+- (`/match-stats`, `/overall-stats`, `/opponents` redirect to `/`)
 
 ## Development Commands
 
@@ -92,14 +101,31 @@ python -m backend.pipeline.run --video /path/to/video.mp4 --output output.mp4
 modal deploy backend/app.py
 ```
 
-**Test Modal function locally**:
+**Test Modal function locally** (runs the local entrypoint in local_mode on this machine):
 ```bash
-modal run backend/app.py
+modal run backend/app.py --video /path/to/video.mp4
 ```
 
-**Environment variables** (create `backend/.env`):
+**Check a deploy candidate on a Modal A10G** (production image, no deploy, no database writes):
+```bash
+modal run backend/tools/gpu_smoke.py --video /path/to/clip.mp4
+```
+
+**Run the whole app locally** (`supabase start`, `python -m backend.tools.local_worker`, Next.js against
+the local stack; the worker refuses hosted projects): see README "Local development setup" and
+`frontend/web/scripts/e2e/README.md` (end-to-end suite).
+
+**Tests**:
+```bash
+python -m pytest backend/tests -q
+ruff check backend supabase      # syntax errors and undefined names (ruff.toml); CI gates on it
+supabase/tests/run_db_tests.sh   # migrations, RLS, attempt state machine, concurrency, rollback
+```
+
+**Environment variables** (create `backend/.env`; see `.env.example`):
 - `SUPABASE_URL` - Supabase project URL
 - `SUPABASE_SERVICE_ROLE_KEY` - Supabase service role key
+- `OPENAI_API_KEY` - scouting report (production value lives in the Modal secret `openai-secrets`)
 
 ### Frontend
 
@@ -122,23 +148,27 @@ npm run build
 npm start
 ```
 
-**Lint**:
+**Checks**:
 ```bash
 cd frontend/web
-npm run lint
+npm run typecheck   # tsc --noEmit
+npm test            # node --test (lib/**/*.test.mjs)
+npm run lint        # ESLint (0 errors; CI gates on it)
 ```
 
 **Environment variables** (create `frontend/web/.env.local`):
 - `NEXT_PUBLIC_SUPABASE_URL` - Supabase project URL
 - `NEXT_PUBLIC_SUPABASE_ANON_KEY` - Supabase anonymous key
+- `SUPABASE_SERVICE_ROLE_KEY` - server-only, used by API routes
+- `MODAL_FUNCTION_URL`, `MODAL_WEBHOOK_SECRET` - processing webhook
 
 ## Video Processing Pipeline
 
 The pipeline processes tennis videos in two passes using a **streaming approach** (never loads all frames into memory):
 
 1. **Pass 1: Ball + Player Tracking** (frames 0-N)
-   - Ball detection on every frame using YOLO (TrackNet)
-   - Player detection and tracking using YOLOv8x
+   - Ball detection on every frame using TrackNet (+ far-court ROI pass, InpaintNet gap filling)
+   - Player detection, tracking, and pose using YOLOv8m-pose
    - Results stored in `ball_track` list and `player_detections` list
    - Only detection results stored (not frame pixels) - memory efficient!
    - Player filtering: Keeps only 2 main players closest to court
@@ -162,9 +192,15 @@ The pipeline processes tennis videos in two passes using a **streaming approach*
    - Controlled by `config.generate_heatmaps` flag (default: True)
 
 4. **Post-processing**:
+   - AI scouting report (`backend/pipeline/scouting.py`; model set in `config.py`)
    - Convert to browser-streamable MP4 (ffmpeg with `+faststart`)
    - Upload to Supabase storage
-   - Update database with results_path, heatmap paths, status, metadata
+   - One `complete_match_processing` call writes every result and marks the recording done
+
+**Database writes**: every write goes through `backend/pipeline/attempts.py` and is accepted only while
+the run's attempt id (claimed by `/api/trigger-process`) is current. If the recording was reprocessed,
+deleted, or reaped as stale, `report()` raises `AttemptSuperseded` and the run stops. Never write to
+`matches` directly from the worker.
 
 **Video Requirements**:
 - Format: MP4
@@ -174,24 +210,22 @@ The pipeline processes tennis videos in two passes using a **streaming approach*
 
 ## Supabase Schema
 
-**Tables** (inferred from code):
-- `matches` - Video processing jobs
-  - `id` - Match identifier (UUID)
-  - `user_id` - User identifier (UUID, FK to auth.users)
-  - `status` - 'processing', 'done', or 'failed'
-  - `progress` - Float 0.0-1.0
-  - `results_path` - Path to processed video in storage
-  - `input_path` - Path to raw uploaded video in storage
-  - `bounce_heatmap_path` - Path to bounce heatmap PNG in storage (nullable)
-  - `player_heatmap_path` - Path to player position heatmap PNG in storage (nullable)
-  - `fps` - Frames per second
-  - `num_frames` - Total frame count
-  - `error` - Error message if failed
-  - `created_at` - Timestamp
+The schema is defined only by `supabase/migrations/` (see `supabase/README.md` for the schema overview,
+the processing state machine, and the production runbook). Never change the remote project by hand;
+add a migration, run `supabase/tests/run_db_tests.sh`, and check the remote with
+`python -m backend.tools.check_schema`.
+
+- `matches` - one row per recording: status (`pending` / `processing` / `done` / `failed`), progress,
+  attempt columns, results (counts, shots, rallies, summaries, scouting report), Storage paths
+  (must start with `<id>/`), notes/keypoints (jsonb), favorites
+- `players` - rosters (`user_id`) and the read-only template roster (`user_id IS NULL`)
+- State transitions are database functions executable by `service_role` only: `claim_match_processing`,
+  `report_match_progress`, `complete_match_processing`, `fail_match_processing`,
+  `reap_stale_processing`, `expire_stale_pending`, `delete_player`
 
 **Storage Buckets**:
 - `raw-videos` - Uploaded input videos
-- `results` - Processed output videos and heatmap PNGs (stored as `{match_id}/processed.mp4`, `{match_id}/bounce_heatmap.png`, `{match_id}/player_heatmap.png`)
+- `results` - Processed output videos and heatmap PNGs, one folder per processing run: `{match_id}/runs/{attempt_id}/processed.mp4`, `bounce_heatmap.png`, `player_heatmap.png`, `player_shot_map.png` (recordings completed before 2026-12-24 keep `{match_id}/processed.mp4` etc. until reprocessed). Upload, completion, and cleanup go through `backend/pipeline/publish.py`; never write fixed per-recording keys.
 
 ## Common Patterns
 

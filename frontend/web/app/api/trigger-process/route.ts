@@ -13,6 +13,15 @@ import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { after } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase/server';
+import { checkRateLimit, clientIp, rateLimitResponse } from '@/lib/ratelimit';
+import { dispatchProcessing } from '@/lib/processing/dispatch';
+
+// The dispatch below runs after the response and may wait up to 25 s for the
+// Modal webhook (lib/processing/dispatch.ts); allow it on every Vercel plan.
+export const maxDuration = 60;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const START_FAILED = 'We could not start processing. Press Reprocess to try again.';
 
 export async function POST(req: Request) {
   try {
@@ -43,7 +52,7 @@ export async function POST(req: Request) {
 
     const body = await req.json().catch(() => ({}));
     const { match_id } = body;
-    if (!match_id) {
+    if (typeof match_id !== 'string' || !UUID_RE.test(match_id)) {
       return Response.json({ error: 'Missing match_id' }, { status: 400 });
     }
 
@@ -73,10 +82,9 @@ export async function POST(req: Request) {
       );
     }
 
-    // Verify the raw video still exists in storage. After a successful first
-    // run we auto-delete raws (DELETE_RAW_AFTER_PROCESS), so a reprocess on a
-    // long-finished match will hit this — give the user a clear error rather
-    // than a silent Modal failure 5 min later.
+    // Verify the raw video still exists in storage. Raws are swept after a
+    // retention window, so a reprocess on a long-finished match will hit this —
+    // give the user a clear error rather than a silent Modal failure later.
     if (match.status === 'done' || match.status === 'failed') {
       const lastSlash = (file_key as string).lastIndexOf('/');
       const dir = lastSlash > 0 ? (file_key as string).slice(0, lastSlash) : '';
@@ -93,82 +101,55 @@ export async function POST(req: Request) {
       }
     }
 
-    // Rate limit: max 20 processing jobs per user per hour (counts ALL match
-    // rows the user created in the window — covers both fresh uploads and
-    // reprocess triggers since both bump load on Modal).
-    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-    const { count } = await supabaseAdmin
-      .from('matches')
-      .select('id', { count: 'exact', head: true })
-      .eq('user_id', user.id)
-      .gte('created_at', oneHourAgo);
-
-    if ((count ?? 0) >= 20) {
-      return Response.json({ error: 'Too many requests' }, { status: 429 });
-    }
-
-    // Pre-write a processing-state heartbeat BEFORE the Modal webhook fires.
-    // Without this the row stays at its previous status until Modal's first
-    // breadcrumb lands 15-90s later. For reprocess this also clears stale
-    // error/progress fields from the previous run so the UI doesn't show
-    // a confusing mix of old and new state.
-    try {
-      const { error: processingError } = await supabaseAdmin
-        .from('matches')
-        .update({
-          status: 'processing',
-          progress: 0.005,
-          processing_stage: 'Queueing compute',
-          error: null,
-        })
-        .eq('id', match_id)
-        .eq('user_id', user.id);
-      if (processingError) throw processingError;
-    } catch (e) {
-      console.warn('trigger-process pre-write failed, retrying without stage', e);
-      const { error: retryError } = await supabaseAdmin
-        .from('matches')
-        .update({ status: 'processing', progress: 0.005, error: null })
-        .eq('id', match_id)
-        .eq('user_id', user.id);
-      if (retryError) {
-        console.error('trigger-process pre-write retry failed', retryError);
-        return Response.json({ error: 'We could not start processing. Press Reprocess to try again.' }, { status: 500 });
-      }
-    }
-
-    // Modal holds the connection for the entire pipeline. Keep the dispatch
-    // alive after the response, but treat our probe timeout as expected.
-    const TRIGGER_PROBE_MS = 8000;
-    after(async () => {
-      const probe = new AbortController();
-      const probeTimer = setTimeout(() => probe.abort(), TRIGGER_PROBE_MS);
-      try {
-        const res = await fetch(process.env.MODAL_FUNCTION_URL!, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${process.env.MODAL_WEBHOOK_SECRET}`,
-          },
-          body: JSON.stringify({ file_key, match_id }),
-          signal: probe.signal,
-        });
-        if (!res.ok) throw new Error(`Modal rejected trigger (${res.status})`);
-      } catch (err) {
-        if (probe.signal.aborted) return;
-        console.error('Modal dispatch failed', err);
-        const { error: updateError } = await supabaseAdmin
-          .from('matches')
-          .update({ status: 'failed', error: 'We could not start processing. Press Reprocess to try again.' })
-          .eq('id', match_id)
-          .eq('user_id', user.id)
-          .eq('status', 'processing')
-          .lte('progress', 0.005);
-        if (updateError) console.error('Modal failure status update failed', updateError);
-      } finally {
-        clearTimeout(probeTimer);
-      }
+    // Every start (first run or reprocess) launches a GPU job; 20 per user per hour.
+    const rl = await checkRateLimit({
+      userId: user.id,
+      ip: clientIp(req),
+      bucket: 'trigger-process',
+      limit: 20,
+      windowSec: 3600,
     });
+    if (!rl.ok) return rateLimitResponse(rl.retryAfterSec);
+
+    // Atomically move the row to `processing` under a new attempt id. Concurrent
+    // requests (double click, two tabs) serialize on the row and only one gets
+    // an attempt, so a recording can never have two GPU runs. The worker writes
+    // only as this attempt; a stale run can no longer overwrite a newer one.
+    const { data: claimed, error: claimError } = await supabaseAdmin.rpc('claim_match_processing', {
+      p_match_id: match_id,
+      p_user_id: user.id,
+    });
+    if (claimError) {
+      console.error('trigger-process claim failed', claimError);
+      return Response.json({ error: START_FAILED }, { status: 500 });
+    }
+    const attempt_id = (claimed as { attempt_id: string }[] | null)?.[0]?.attempt_id;
+    if (!attempt_id) {
+      return Response.json(
+        { error: 'Already processing. Wait for the current run to finish.' },
+        { status: 409 },
+      );
+    }
+
+    // Queue the GPU job after responding. The webhook answers 202 within
+    // seconds; an error answer fails this attempt at once (only if its worker
+    // never reported in), and no answer leaves it to the worker or the reaper.
+    after(() => dispatchProcessing(
+      { file_key, match_id, attempt_id },
+      {
+        url: process.env.MODAL_FUNCTION_URL,
+        secret: process.env.MODAL_WEBHOOK_SECRET,
+        failAttempt: async () => {
+          const { error: updateError } = await supabaseAdmin.rpc('fail_match_processing', {
+            p_match_id: match_id,
+            p_attempt_id: attempt_id,
+            p_error: START_FAILED,
+            p_only_if_unstarted: true,
+          });
+          if (updateError) console.error('Modal failure status update failed', updateError);
+        },
+      },
+    ));
 
     return Response.json({ status: 'ok' });
   } catch (e) {

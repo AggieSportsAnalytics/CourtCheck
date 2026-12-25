@@ -89,3 +89,15 @@ media/
 .codegraph/
 frontend/web/scripts/audit/functional/REPORT.md
 frontend/web/scripts/audit/functional/report.json
+
+# Scouting-model evaluation cache: production-derived data, never commit (public repo)
+backend/eval/scouting/.cache/
+
+# Local Supabase log exports (project URL, user ids)
+supabase_logs*.csv
+
+# Supabase CLI local state (linked project ref, CLI version cache)
+supabase/.temp/
+
+# Supabase CLI local branch state
+supabase/.branches/

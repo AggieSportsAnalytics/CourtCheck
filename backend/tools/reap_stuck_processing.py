@@ -1,35 +1,23 @@
-"""Reap stuck 'processing' recordings — matches Modal started but never finished
-(container timeout at 1800s, OOM, or spot preemption), leaving the row wedged at
-status='processing' forever while the UI polls it indefinitely.
+"""Reap stale 'processing' recordings — runs Modal started but never finished
+(container timeout, OOM, preemption), leaving the row wedged at
+status='processing' while the UI polls it forever.
 
-A hard container kill (SIGKILL on timeout) never runs run_pipeline's except
-block, so the pipeline cannot self-heal these; this external sweep is the
-backstop.
+A hard container kill never runs run_pipeline's except block, so the pipeline
+cannot self-heal these. The database does it: public.reap_stale_processing()
+(supabase/migrations/20261223000001_processing_attempts.sql) fails any
+processing row nothing has written to for the stale window, and pg_cron runs it
+every 15 minutes via public.run_courtcheck_maintenance(). This CLI is for
+inspecting stale rows and for databases without pg_cron.
 
-Behaviour:
-  - Finds rows where status='processing', created_at is older than the age
-    window (default 60 min), AND results_path is null.
-  - Flips them to status='failed' with a retryable error so the coach can
-    re-run. The write is guarded on status='processing' so a run that finished
-    between our read and write is never clobbered (reported as skipped).
-
-Safety:
-  - Dry-run by default. `--apply` required to actually write.
-  - created_at is the upload START, not the processing-attempt start, so the age
-    window must cover slow-upload + queue time ON TOP OF Modal's 30-min timeout.
-    The default (60 min) leaves margin and the CLI rejects values <= 30, but a
-    pathologically slow first-time upload could still be misjudged. The real fix
-    is a per-attempt start/heartbeat timestamp (future schema work; matches has
-    no updated_at yet) — until then, prefer a generous window and manual runs.
-  - Reprocess: a reprocessed match keeps its old created_at, so we skip rows that
-    already have a results_path to avoid reaping a live reprocess. A stuck
-    *reprocess* is therefore NOT auto-recovered (same per-attempt-timestamp fix).
-  - Prints every action.
+Liveness is judged by updated_at, which moves on every progress write the
+worker makes, so a live run (first run or reprocess) is never reaped; the
+longest silent phase in the pipeline is the 15-minute encode budget. The old
+created_at-based check could not tell a reprocess from a stuck run.
 
 Usage:
-    python -m backend.tools.reap_stuck_processing                    # dry run
+    python -m backend.tools.reap_stuck_processing                     # dry run
     python -m backend.tools.reap_stuck_processing --apply
-    python -m backend.tools.reap_stuck_processing --max-age-minutes 60 --apply
+    python -m backend.tools.reap_stuck_processing --stale-minutes 30 --apply
     python -m backend.tools.reap_stuck_processing --match-id <uuid> --apply
 """
 
@@ -43,13 +31,10 @@ from typing import Iterable, Optional
 
 from supabase import create_client
 
-
-# Window measured from created_at (the upload START), so it must cover slow-upload
-# + queue time PLUS Modal's 30-min processing timeout; otherwise a live first-time
-# run could be reaped. 60 leaves margin — the real fix is a per-attempt timestamp.
-DEFAULT_MAX_AGE_MINUTES = 60
-
-FAILURE_MESSAGE = "Processing timed out. Please try again."
+# Must exceed the longest stretch the pipeline goes without a progress write
+# (the 15-minute encode budget). Matches the SQL function's default.
+DEFAULT_STALE_MINUTES = 20
+MIN_STALE_MINUTES = 10
 
 
 def _get_supabase():
@@ -78,116 +63,69 @@ def _parse_ts(ts: Optional[str]) -> Optional[datetime]:
     return dt
 
 
-def is_stuck(created_at: Optional[str], now: datetime, max_age_minutes: int) -> bool:
-    """True if a processing row's created_at is older than the age window."""
-    created = _parse_ts(created_at)
-    if created is None:
+def is_stale(updated_at: Optional[str], now: datetime, stale_minutes: int) -> bool:
+    """True if nothing has written to the row for longer than the stale window."""
+    last_write = _parse_ts(updated_at)
+    if last_write is None:
         return False
-    return (now - created) > timedelta(minutes=max_age_minutes)
+    return (now - last_write) > timedelta(minutes=stale_minutes)
 
 
-def reap(match_ids: Optional[Iterable[str]], apply: bool, max_age_minutes: int) -> None:
+def reap(match_ids: Optional[Iterable[str]], apply: bool, stale_minutes: int) -> None:
     supabase = _get_supabase()
     now = datetime.now(timezone.utc)
 
     query = (
         supabase.table("matches")
-        .select("id, name, status, created_at, progress, results_path")
+        .select("id, name, updated_at, progress, processing_attempt_id")
         .eq("status", "processing")
     )
     if match_ids:
         query = query.in_("id", list(match_ids))
     rows = query.execute().data or []
+    stale = [r for r in rows if is_stale(r.get("updated_at"), now, stale_minutes)]
 
-    # Age check ALWAYS applies (even with --match-id) so a live/fresh run is never
-    # reaped just because its id was named. Rows with a results_path are reprocess
-    # attempts whose created_at is the original upload time, not this attempt's
-    # start — reaping them could kill a live reprocess, so skip them. (Recovering a
-    # stuck reprocess needs a per-attempt timestamp; future schema work.)
-    stuck = [
-        r
-        for r in rows
-        if r.get("results_path") is None
-        and is_stuck(r.get("created_at"), now, max_age_minutes)
-    ]
-
-    if not stuck:
-        print(
-            f"No stuck 'processing' rows found "
-            f"(age window: {max_age_minutes} min). Nothing to reap."
-        )
+    if not stale:
+        print(f"No stale 'processing' rows (window: {stale_minutes} min). Nothing to reap.")
         return
 
-    print(f"Found {len(stuck)} stuck row(s). Mode: {'APPLY' if apply else 'DRY RUN'}\n")
+    print(f"Found {len(stale)} stale row(s). Mode: {'APPLY' if apply else 'DRY RUN'}\n")
+    for row in stale:
+        print(f"- {row['id']} {row.get('name') or '(unnamed)'!r} "
+              f"(last write {row.get('updated_at')}, progress {row.get('progress')})")
+    if not apply:
+        print(f"\nWould mark {len(stale)} row(s) failed. Re-run with --apply.")
+        return
 
-    reaped = 0
-    skipped = 0
-    failed = 0
-    would_reap = 0
-    for row in stuck:
-        mid = row["id"]
-        name = row.get("name") or "(unnamed)"
-        created = row.get("created_at")
-        print(f"- {mid} {name!r} (created {created}, progress {row.get('progress')})")
-
-        if not apply:
-            print("    would mark failed (dry run)")
-            would_reap += 1
-            continue
-
-        try:
-            # Guard on status so a run that just finished is never clobbered.
-            resp = (
-                supabase.table("matches")
-                .update({"status": "failed", "error": FAILURE_MESSAGE, "progress": 0})
-                .eq("id", mid)
-                .eq("status", "processing")
-                .execute()
-            )
-            # Zero rows updated => the run finished between our read and write.
-            if getattr(resp, "data", None):
-                print("    marked failed")
-                reaped += 1
-            else:
-                print("    skipped (no longer processing)")
-                skipped += 1
-        except Exception as e:
-            print(f"    ! failed to update: {e}")
-            failed += 1
-
+    # The function re-checks staleness under a row lock, so a run that wrote a
+    # heartbeat since the listing above is left alone.
+    reaped = []
+    targets = [r["id"] for r in stale] if match_ids else [None]
+    for match_id in targets:
+        resp = supabase.rpc(
+            "reap_stale_processing",
+            {"p_stale_after": f"{stale_minutes} minutes", "p_match_id": match_id},
+        ).execute()
+        reaped += resp.data or []
     print()
-    if apply:
-        print(f"Reaped {reaped} · skipped {skipped} (races) · failed {failed}")
-    else:
-        print(f"Would reap {would_reap} row(s). Re-run with --apply to mark them failed.")
+    for row in reaped:
+        print(f"  marked failed: {row['match_id']} (last activity {row['last_activity_at']})")
+    print(f"Reaped {len(reaped)} · skipped {len(stale) - len(reaped)} (became active or finished)")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="Actually mark rows failed. Without this flag the script does a dry run.",
-    )
-    parser.add_argument(
-        "--max-age-minutes",
-        type=int,
-        default=DEFAULT_MAX_AGE_MINUTES,
-        help=(
-            f"Minimum age (by created_at) before a processing row is reaped. "
-            f"Default {DEFAULT_MAX_AGE_MINUTES}. Must exceed Modal's 30-min timeout."
-        ),
-    )
-    parser.add_argument(
-        "--match-id",
-        action="append",
-        dest="match_ids",
-        help="Restrict the sweep to one or more match ids. Repeatable. The age check still applies.",
-    )
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--apply", action="store_true",
+                        help="Actually mark rows failed. Without this flag the script does a dry run.")
+    parser.add_argument("--stale-minutes", type=int, default=DEFAULT_STALE_MINUTES,
+                        help=f"Minutes without any write before a processing row is stale. Default {DEFAULT_STALE_MINUTES}.")
+    parser.add_argument("--match-id", action="append", dest="match_ids",
+                        help="Restrict to one or more match ids. Repeatable. The stale check still applies.")
     args = parser.parse_args()
-    if args.max_age_minutes <= 30:
-        parser.error("--max-age-minutes must exceed Modal's 30-minute timeout (use a value > 30).")
-    reap(match_ids=args.match_ids, apply=args.apply, max_age_minutes=args.max_age_minutes)
+    if args.stale_minutes < MIN_STALE_MINUTES:
+        parser.error(f"--stale-minutes must be at least {MIN_STALE_MINUTES}; "
+                     "shorter windows would fail live runs during encoding.")
+    reap(match_ids=args.match_ids, apply=args.apply, stale_minutes=args.stale_minutes)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Pipeline Config class to replace colab global flags
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
 # Absolute path to calibration_frames/ regardless of working directory
@@ -139,8 +139,12 @@ class PipelineConfig:
     stroke_classifier_weights_tcn: Optional[str] = "stroke_classifier_tcn.pt"
 
     # Swing trigger thresholds for the pose-based swing detector
-    swing_velocity_threshold: float = 15.0   # pixels/frame at wrist
+    swing_velocity_threshold: float = 15.0   # wrist pixels/frame at 30 fps (rescaled for other frame rates)
     swing_ball_proximity: float = 300.0      # ball must be within N pixels of player
+    # Wrist-speed peaks of one player closer than this are one swing: backswing,
+    # contact and follow-through each peak within ~1 s, and the same player
+    # cannot strike again before the ball has crossed the net and come back.
+    swing_min_gap_seconds: float = 0.8
 
     # ========== Feature Toggles ==========
     generate_heatmaps: bool = True
@@ -175,3 +179,56 @@ class PipelineConfig:
     # Number of progress updates to send per per-frame loop pass (more = finer
     # granularity in the UI). Each update is a single supabase UPDATE — cheap.
     progress_update_frequency: int = 40
+
+
+# ========== AI scouting report ==========
+# The only place the scouting-report model is named. OpenAI retires models on a
+# schedule (gpt-4o-mini shuts down on 2027-01-14; see
+# https://developers.openai.com/api/docs/deprecations). To migrate: set
+# SCOUTING_REPORT_MODEL on the Modal "openai-secrets" secret (no code change) or
+# change DEFAULT_SCOUTING_MODEL, then re-run the comparison in
+# backend/eval/scouting/README.md before shipping. gpt-6.1-terra at "low" effort
+# was chosen on 2026-12-23 (docs/2026-12-23-scouting-model-evaluation.md);
+# gpt-6-luna at "none" is the cheaper, slightly less accurate alternative and
+# the automatic fallback: it is asked once when the primary model gives no
+# report (docs/2026-12-24-scouting-validation.md).
+DEFAULT_SCOUTING_MODEL = "gpt-6.1-terra"
+DEFAULT_SCOUTING_REASONING_EFFORT = "low"
+DEFAULT_SCOUTING_FALLBACK_MODEL = "gpt-6-luna"
+DEFAULT_SCOUTING_FALLBACK_REASONING_EFFORT = "none"
+
+
+@dataclass(frozen=True)
+class ScoutingModelConfig:
+    """Model and request limits for the scouting report (Responses API)."""
+
+    model: str = field(default_factory=lambda: os.environ.get("SCOUTING_REPORT_MODEL", DEFAULT_SCOUTING_MODEL))
+    # "none" disables reasoning (and is the only effort GPT-6 models accept
+    # temperature with); "low" spends ~100 reasoning tokens here. Empty
+    # omits the parameter, for models without reasoning support.
+    reasoning_effort: str = field(
+        default_factory=lambda: os.environ.get("SCOUTING_REPORT_REASONING_EFFORT", DEFAULT_SCOUTING_REASONING_EFFORT))
+    # Asked once, with the same limits, when the primary model gives no report
+    # (model retired or not accessible, rejected parameter, outage that outlasts
+    # the SDK retries, invalid output after the re-ask). Empty disables it.
+    fallback_model: str = field(
+        default_factory=lambda: os.environ.get("SCOUTING_REPORT_FALLBACK_MODEL", DEFAULT_SCOUTING_FALLBACK_MODEL))
+    fallback_reasoning_effort: str = field(
+        default_factory=lambda: os.environ.get("SCOUTING_REPORT_FALLBACK_REASONING_EFFORT",
+                                               DEFAULT_SCOUTING_FALLBACK_REASONING_EFFORT))
+    # Covers reasoning tokens plus the ~400-token JSON report.
+    max_output_tokens: int = 2000
+    # Per HTTP request. The SDK retries timeouts, 429s and 5xx with backoff.
+    request_timeout_sec: float = 40.0
+    sdk_max_retries: int = 2
+    # Re-ask when the model returns an incomplete or invalid report.
+    content_attempts: int = 2
+
+    def fallback(self) -> "Optional[ScoutingModelConfig]":
+        """Settings for the one fallback request, or None when the fallback is
+        disabled or would repeat the primary request."""
+        if not self.fallback_model or (self.fallback_model, self.fallback_reasoning_effort) == (
+                self.model, self.reasoning_effort):
+            return None
+        return replace(self, model=self.fallback_model, reasoning_effort=self.fallback_reasoning_effort,
+                       fallback_model="")

@@ -1,13 +1,15 @@
 """Unit tests for backend/tools/reap_stuck_processing.py.
 
-Focus: H2 — the stuck-'processing' reaper's decision logic. Only rows older than
-the age window are reaped; a missing/blank/unparseable timestamp is never reaped;
-Supabase 'Z'-suffixed and offset timestamps parse correctly.
+Staleness is judged by the last write to the row (updated_at), not by when the
+recording was uploaded, so a live reprocess of an old recording is never reaped.
+A missing/blank/unparseable timestamp is never stale; Supabase 'Z'-suffixed and
+offset timestamps parse correctly. Applying goes through the guarded SQL
+function, which re-checks staleness under a row lock.
 """
 from datetime import datetime, timedelta, timezone
 
 import backend.tools.reap_stuck_processing as reap_module
-from backend.tools.reap_stuck_processing import is_stuck, _parse_ts
+from backend.tools.reap_stuck_processing import is_stale, _parse_ts
 
 
 NOW = datetime(2026, 9, 11, 12, 0, 0, tzinfo=timezone.utc)
@@ -17,26 +19,26 @@ def _ago(minutes: int) -> str:
     return (NOW - timedelta(minutes=minutes)).isoformat()
 
 
-def test_fresh_row_is_not_stuck():
-    assert is_stuck(_ago(5), NOW, max_age_minutes=45) is False
+def test_recently_written_row_is_not_stale():
+    assert is_stale(_ago(5), NOW, stale_minutes=20) is False
 
 
-def test_old_row_is_stuck():
-    assert is_stuck(_ago(60), NOW, max_age_minutes=45) is True
+def test_old_row_is_stale():
+    assert is_stale(_ago(30), NOW, stale_minutes=20) is True
 
 
-def test_boundary_is_not_stuck():
+def test_boundary_is_not_stale():
     # Exactly at the window is not "older than" the window.
-    assert is_stuck(_ago(45), NOW, max_age_minutes=45) is False
+    assert is_stale(_ago(20), NOW, stale_minutes=20) is False
 
 
-def test_missing_timestamp_is_not_stuck():
-    assert is_stuck(None, NOW, max_age_minutes=45) is False
-    assert is_stuck("", NOW, max_age_minutes=45) is False
+def test_missing_timestamp_is_not_stale():
+    assert is_stale(None, NOW, stale_minutes=20) is False
+    assert is_stale("", NOW, stale_minutes=20) is False
 
 
-def test_unparseable_timestamp_is_not_stuck():
-    assert is_stuck("not-a-timestamp", NOW, max_age_minutes=45) is False
+def test_unparseable_timestamp_is_not_stale():
+    assert is_stale("not-a-timestamp", NOW, stale_minutes=20) is False
 
 
 def test_parse_ts_handles_z_suffix():
@@ -60,16 +62,10 @@ def test_naive_timestamp_assumed_utc():
 # --- reap() coverage with a mocked Supabase client -------------------------
 
 
-def _row(mid, minutes_old, results_path=None, name="clip"):
-    created = (datetime.now(timezone.utc) - timedelta(minutes=minutes_old)).isoformat()
-    return {
-        "id": mid,
-        "name": name,
-        "status": "processing",
-        "created_at": created,
-        "progress": 0.5,
-        "results_path": results_path,
-    }
+def _row(mid, minutes_since_write, name="clip"):
+    written = (datetime.now(timezone.utc) - timedelta(minutes=minutes_since_write)).isoformat()
+    return {"id": mid, "name": name, "updated_at": written, "progress": 0.5,
+            "processing_attempt_id": "attempt-" + mid}
 
 
 class _FakeResp:
@@ -77,105 +73,101 @@ class _FakeResp:
         self.data = data
 
 
-class _FakeSelect:
-    def __init__(self, rows):
-        self._rows = rows
+class _FakeQuery:
+    def __init__(self, rows, log):
+        self._rows, self._log = rows, log
 
     def select(self, *a, **k):
         return self
 
-    def eq(self, *a, **k):
+    def eq(self, col, val):
+        self._log.append(("eq", col, val))
         return self
 
-    def in_(self, *a, **k):
+    def in_(self, col, vals):
+        self._log.append(("in", col, list(vals)))
         return self
 
     def execute(self):
         return _FakeResp(list(self._rows))
 
 
-class _FakeUpdate:
-    def __init__(self, table, payload):
-        self._table = table
-        self._payload = payload
-        self._filters = {}
-
-    def eq(self, col, val):
-        self._filters[col] = val
-        return self
+class _FakeRpc:
+    def __init__(self, fake, name, params):
+        self._fake, self._name, self._params = fake, name, params
 
     def execute(self):
-        self._table.updates.append(
-            {"payload": self._payload, "filters": dict(self._filters)}
-        )
-        return _FakeResp(self._table.update_result)
-
-
-class _FakeTable:
-    def __init__(self, rows, update_result):
-        self._rows = rows
-        self.update_result = update_result
-        self.updates = []
-
-    def select(self, *a, **k):
-        return _FakeSelect(self._rows)
-
-    def update(self, payload):
-        return _FakeUpdate(self, payload)
+        self._fake.rpc_calls.append((self._name, self._params))
+        return _FakeResp(self._fake.rpc_result)
 
 
 class _FakeSupabase:
-    def __init__(self, rows, update_result):
-        self._table = _FakeTable(rows, update_result)
+    def __init__(self, rows, rpc_result):
+        self.rows, self.rpc_result = rows, rpc_result
+        self.rpc_calls, self.filters = [], []
 
     def table(self, name):
-        return self._table
+        assert name == "matches"
+        return _FakeQuery(self.rows, self.filters)
+
+    def rpc(self, name, params):
+        return _FakeRpc(self, name, params)
 
 
-def _patch(monkeypatch, rows, update_result=None):
-    # update_result defaults to one affected row (a successful guarded update).
-    fake = _FakeSupabase(rows, [{"id": "x"}] if update_result is None else update_result)
+def _patch(monkeypatch, rows, rpc_result=None):
+    fake = _FakeSupabase(rows, [] if rpc_result is None else rpc_result)
     monkeypatch.setattr(reap_module, "_get_supabase", lambda: fake)
     return fake
 
 
+def _reaped(mid):
+    return {"match_id": mid, "attempt_id": "attempt-" + mid, "last_activity_at": "2026-12-23T00:00:00+00:00"}
+
+
+def test_reap_lists_only_processing_rows(monkeypatch):
+    fake = _patch(monkeypatch, [])
+    reap_module.reap(match_ids=None, apply=True, stale_minutes=20)
+    assert ("eq", "status", "processing") in fake.filters
+    assert fake.rpc_calls == []
+
+
 def test_reap_dry_run_does_not_write(monkeypatch):
     fake = _patch(monkeypatch, [_row("a", 90)])
-    reap_module.reap(match_ids=None, apply=False, max_age_minutes=45)
-    assert fake._table.updates == []
+    reap_module.reap(match_ids=None, apply=False, stale_minutes=20)
+    assert fake.rpc_calls == []
 
 
-def test_reap_apply_marks_failed_with_status_guard(monkeypatch):
-    fake = _patch(monkeypatch, [_row("a", 90)])
-    reap_module.reap(match_ids=None, apply=True, max_age_minutes=45)
-    assert len(fake._table.updates) == 1
-    u = fake._table.updates[0]
-    assert u["payload"]["status"] == "failed"
-    assert u["filters"] == {"id": "a", "status": "processing"}
+def test_reap_apply_uses_guarded_sql_function(monkeypatch, capsys):
+    fake = _patch(monkeypatch, [_row("a", 90)], rpc_result=[_reaped("a")])
+    reap_module.reap(match_ids=None, apply=True, stale_minutes=20)
+    assert fake.rpc_calls == [("reap_stale_processing", {"p_stale_after": "20 minutes", "p_match_id": None})]
+    assert "Reaped 1" in capsys.readouterr().out
 
 
-def test_reap_skips_fresh_rows(monkeypatch):
+def test_reap_skips_recently_written_rows(monkeypatch):
+    # An old upload being reprocessed right now: recent writes, so not stale.
     fake = _patch(monkeypatch, [_row("a", 5)])
-    reap_module.reap(match_ids=None, apply=True, max_age_minutes=45)
-    assert fake._table.updates == []
+    reap_module.reap(match_ids=None, apply=True, stale_minutes=20)
+    assert fake.rpc_calls == []
 
 
-def test_reap_skips_reprocess_rows_with_results_path(monkeypatch):
-    fake = _patch(monkeypatch, [_row("a", 90, results_path="a/processed.mp4")])
-    reap_module.reap(match_ids=None, apply=True, max_age_minutes=45)
-    assert fake._table.updates == []
+def test_reap_match_id_targets_each_row_and_keeps_stale_check(monkeypatch):
+    fake = _patch(monkeypatch, [_row("a", 90), _row("b", 2)], rpc_result=[_reaped("a")])
+    reap_module.reap(match_ids=["a", "b"], apply=True, stale_minutes=20)
+    assert ("in", "id", ["a", "b"]) in fake.filters
+    assert fake.rpc_calls == [("reap_stale_processing", {"p_stale_after": "20 minutes", "p_match_id": "a"})]
 
 
-def test_reap_match_id_still_respects_age(monkeypatch):
-    fake = _patch(monkeypatch, [_row("a", 5)])
-    reap_module.reap(match_ids=["a"], apply=True, max_age_minutes=45)
-    assert fake._table.updates == []
-
-
-def test_reap_zero_row_race_counts_as_skipped(monkeypatch, capsys):
-    fake = _patch(monkeypatch, [_row("a", 90)], update_result=[])
-    reap_module.reap(match_ids=None, apply=True, max_age_minutes=45)
+def test_reap_row_that_became_active_counts_as_skipped(monkeypatch, capsys):
+    fake = _patch(monkeypatch, [_row("a", 90)], rpc_result=[])
+    reap_module.reap(match_ids=None, apply=True, stale_minutes=20)
     out = capsys.readouterr().out
-    assert "skipped (no longer processing)" in out
-    assert "Reaped 0" in out
-    assert len(fake._table.updates) == 1
+    assert "Reaped 0 · skipped 1" in out
+    assert len(fake.rpc_calls) == 1
+
+
+def test_cli_rejects_windows_shorter_than_encode_budget(monkeypatch):
+    import pytest
+    monkeypatch.setattr("sys.argv", ["reap", "--stale-minutes", "5"])
+    with pytest.raises(SystemExit):
+        reap_module.main()

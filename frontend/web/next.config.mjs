@@ -1,4 +1,19 @@
 /** @type {import('next').NextConfig} */
+
+// The configured Supabase project is allowed explicitly so the app also works
+// against a local stack (`supabase start`, http://127.0.0.1:54321) or a custom
+// domain; hosted projects are already covered by *.supabase.co.
+const supabaseOrigin = (() => {
+  try {
+    return new URL(process.env.NEXT_PUBLIC_SUPABASE_URL ?? '').origin;
+  } catch {
+    return '';
+  }
+})();
+const localSupabase = supabaseOrigin.startsWith('http://');
+const supabaseSources = supabaseOrigin ? [supabaseOrigin] : [];
+const supabaseSockets = supabaseOrigin ? [supabaseOrigin.replace(/^http/, 'ws')] : [];
+
 const nextConfig = {
   images: {
     unoptimized: true,
@@ -45,16 +60,18 @@ const nextConfig = {
               "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
               "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
               // lh3/lh4/lh5.googleusercontent.com serves Google OAuth profile photos
-              "img-src 'self' data: blob: https://*.supabase.co https://*.googleusercontent.com",
-              "media-src 'self' blob: https://*.supabase.co",
-              "connect-src 'self' https://*.supabase.co https://*.supabase.in wss://*.supabase.co",
+              ["img-src 'self' data: blob: https://*.supabase.co https://*.googleusercontent.com", ...supabaseSources].join(' '),
+              ["media-src 'self' blob: https://*.supabase.co", ...supabaseSources].join(' '),
+              ["connect-src 'self' https://*.supabase.co https://*.supabase.in wss://*.supabase.co",
+                ...supabaseSources, ...supabaseSockets].join(' '),
               "font-src 'self' data: https://fonts.gstatic.com",
               "frame-ancestors 'none'",
               "frame-src 'none'",
               "form-action 'self'",
               "base-uri 'self'",
               "object-src 'none'",
-              "upgrade-insecure-requests",
+              // A local stack is plain http; upgrading its requests would break them.
+              ...(localSupabase ? [] : ["upgrade-insecure-requests"]),
             ].join('; '),
           },
         ],

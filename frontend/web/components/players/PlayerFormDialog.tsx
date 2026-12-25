@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 
 import {
@@ -51,17 +51,24 @@ export function PlayerFormDialog({ mode, open, onOpenChange, initial, onSaved }:
   const [photoUrl, setPhotoUrl] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // prevOpen starts false so a dialog that mounts already open is filled in.
+  const [prevOpen, setPrevOpen] = useState(false)
+  const [prevInitial, setPrevInitial] = useState(initial)
 
   // Reset the form whenever the dialog opens so stale values from a previous
-  // edit don't leak into a new add (and vice versa).
-  useEffect(() => {
-    if (!open) return
-    setName(initial?.name ?? '')
-    setYear(initial?.year ?? '')
-    setPosition(initial?.position ?? '')
-    setPhotoUrl(initial?.photo_url ?? '')
-    setError(null)
-  }, [open, initial])
+  // edit don't leak into a new add (and vice versa). Done during render so the
+  // stale values never paint.
+  if (open !== prevOpen || initial !== prevInitial) {
+    setPrevOpen(open)
+    setPrevInitial(initial)
+    if (open) {
+      setName(initial?.name ?? '')
+      setYear(initial?.year ?? '')
+      setPosition(initial?.position ?? '')
+      setPhotoUrl(initial?.photo_url ?? '')
+      setError(null)
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()

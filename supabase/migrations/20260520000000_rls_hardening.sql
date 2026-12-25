@@ -25,8 +25,16 @@ DROP POLICY IF EXISTS "full_access" ON public.swing_labels;
 -- 2. Drop the always-true ALL policy on players, keep the read policy.
 DROP POLICY IF EXISTS "service_full_access_players" ON public.players;
 
--- 3. Lock down rls_auto_enable from REST exposure.
-REVOKE EXECUTE ON FUNCTION public.rls_auto_enable() FROM anon, authenticated, PUBLIC;
+-- 3. Lock down rls_auto_enable from REST exposure. The function only exists on
+--    projects where Supabase's auto-enable-RLS helper is installed, so a fresh
+--    database skips this instead of aborting the migration chain.
+DO $$
+BEGIN
+  IF to_regprocedure('public.rls_auto_enable()') IS NOT NULL THEN
+    REVOKE EXECUTE ON FUNCTION public.rls_auto_enable() FROM anon, authenticated, PUBLIC;
+  END IF;
+END
+$$;
 
 -- 4. Flip user-data buckets to private. Signed URLs continue to work.
 UPDATE storage.buckets

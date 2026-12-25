@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-// Hard cap on video duration. Modal's HTTP timeout on the pipeline endpoint is
-// 30 min; 15 min leaves headroom for processing + buffer for tracker slowdowns
-// on long rallies. Server has no way to know duration before the upload lands,
+// Hard cap on video duration. Processing takes about 5x the recording's length
+// at 30 fps (10x at 60 fps); the GPU job's timeout in backend/app.py is sized
+// for this cap. Server has no way to know duration before the upload lands,
 // so the gate is client-side; pair with the storage bucket size cap server-side.
 const MAX_DURATION_SEC = 15 * 60;
 const POLL_INTERVAL_MS = 1500;
@@ -104,7 +104,9 @@ export function useVideoUpload(
   const pollAbortRef = useRef<AbortController | null>(null);
   const xhrRef = useRef<XMLHttpRequest | null>(null);
   const onCompleteRef = useRef(onUploadComplete);
-  onCompleteRef.current = onUploadComplete;
+  useLayoutEffect(() => {
+    onCompleteRef.current = onUploadComplete;
+  }, [onUploadComplete]);
 
   useEffect(() => {
     return () => {
@@ -219,7 +221,6 @@ export function useVideoUpload(
         // Diagnostic: log every poll response so we can see in browser devtools
         // whether the chain Modal → Supabase → /api/status → hook is alive.
         // Look for `[Poll]` lines; progress should monotonically rise.
-        // eslint-disable-next-line no-console
         console.log(
           `[Poll] +${dtMs}ms status=${data.status} progress=${data.progress} stage=${data.stage ?? 'null'}`,
         );
@@ -263,7 +264,7 @@ export function useVideoUpload(
         setBytesUploaded(0);
         setUploadProgress(0);
 
-        // Duration gate (client-side) — catches the 30-min Modal timeout before
+        // Duration gate (client-side) — rejects recordings over the cap before
         // the user wastes time uploading a 2GB file we'd then reject.
         try {
           const duration = await probeVideoDuration(file);

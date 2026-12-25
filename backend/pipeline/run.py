@@ -13,9 +13,11 @@ from backend.vision.camera_identify import CameraMatch, filename_camera_hint, id
 from backend.vision.heatmaps import generate_minimap_heatmaps, generate_player_shot_dot_map
 from backend.vision.postprocess import detect_shot_frames
 
+from backend.pipeline.attempts import AttemptSuperseded, ProcessingAttempt
 from backend.pipeline.config import PipelineConfig
+from backend.pipeline.publish import publish_run
+from backend.pipeline.scouting import generate_scouting_report
 from backend.pipeline.rallies import (
-    RALLY_GAP_SECONDS,
     build_rallies,
     build_rally_summary,
 )
@@ -68,20 +70,30 @@ def ensure_720p(input_path, intermediate_path, target_width=1280, target_height=
     return intermediate_path
 
 
-def calculate_rally_count(shot_frames, fps=30.0, gap_seconds=RALLY_GAP_SECONDS):
-    """
-    Group shot frames into rallies. A gap > gap_seconds between consecutive
-    shots is treated as the start of a new rally.
-    """
-    if not shot_frames:
-        return 0
-    sorted_frames = sorted(shot_frames)
-    gap_frames = fps * gap_seconds
-    rallies = 1
-    for i in range(1, len(sorted_frames)):
-        if sorted_frames[i] - sorted_frames[i - 1] > gap_frames:
-            rallies += 1
-    return rallies
+# Shown to the coach when an upload is not a video the pipeline can decode.
+UNREADABLE_VIDEO_ERROR = (
+    "This file could not be read as a video. Upload the original recording "
+    "(MP4 or MOV) and try again."
+)
+
+
+class UnreadableVideoError(ValueError):
+    """The input is not a video OpenCV can decode (corrupt, truncated, or another format)."""
+
+
+def _require_readable_video(path: str) -> None:
+    """Raise UnreadableVideoError unless the file opens, decodes a frame, and reports a frame rate."""
+    cap = cv2.VideoCapture(path)
+    try:
+        opened = cap.isOpened()
+        decoded = bool(opened and cap.read()[0])
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0) if decoded else 0.0
+    finally:
+        cap.release()
+    if not decoded or not np.isfinite(fps) or fps <= 0:
+        raise UnreadableVideoError(
+            f"{os.path.basename(path)}: opened={opened} decoded_frame={decoded} fps={fps}"
+        )
 
 
 def _interpolate_player_detections(detections: list[dict]) -> list[dict]:
@@ -184,6 +196,18 @@ def _interpolate_ball_track(ball_track: list, max_gap: int = 3) -> list:
     return result
 
 
+def _court_fit_error(kps, H_frame) -> float:
+    """Mean pixel distance between detected court keypoints and the reference
+    court projected into the image by H_frame (lower = the points form a court)."""
+    reference = np.array(CourtReference().key_points, dtype=np.float32).reshape(-1, 1, 2)
+    try:
+        projected = cv2.perspectiveTransform(reference, np.asarray(H_frame, dtype=np.float64)).reshape(-1, 2)
+    except cv2.error:
+        return float("inf")
+    distances = [float(np.hypot(k[0] - p[0], k[1] - p[1])) for k, p in zip(kps, projected) if k is not None]
+    return float(np.mean(distances)) if distances else float("inf")
+
+
 def _detect_court_once(
     frames: list,
     court_detector,
@@ -191,7 +215,10 @@ def _detect_court_once(
 ) -> tuple:
     """
     Run court detection on the provided frames and return the homography
-    matrix + keypoints from the frame with the most valid detected keypoints.
+    matrix + keypoints from the frame with the most valid detected keypoints,
+    breaking ties by how well those keypoints fit a court. The keypoint model
+    always returns all 14 points, so in practice the fit decides — a clip that
+    opens on a close-up must not lock in a court read from the close-up.
 
     Args:
         frames: List of BGR frames to try (typically first N frames of video).
@@ -203,22 +230,25 @@ def _detect_court_once(
     """
     best_H_ref = None
     best_kps = None
-    best_kp_count = 0
+    best_rank = None
 
     for frame in frames:
         kps = court_detector.infer_single(frame)
         if kps is None:
             continue
         valid_count = sum(1 for k in kps if k is not None)
-        if valid_count <= best_kp_count:
-            continue
-        H_ref, _ = homography_estimator.estimate(kps)
+        H_ref, H_frame = homography_estimator.estimate(kps)
         if H_ref is None:
+            continue
+        rank = (-valid_count, _court_fit_error(kps, H_frame))
+        if best_rank is not None and rank >= best_rank:
             continue
         best_H_ref = H_ref
         best_kps = kps
-        best_kp_count = valid_count
+        best_rank = rank
 
+    if best_rank is not None:
+        print(f"[Court] startup keypoints fit the court to {best_rank[1]:.1f}px", flush=True)
     return best_H_ref, best_kps
 
 
@@ -1600,150 +1630,6 @@ def compute_spatial_stats(
     return {"bounces": bounce_stats, "player": player_stats}
 
 
-def generate_scouting_report(
-    stats: dict,
-    fps: float,
-    num_frames: int,
-    position_summary: "dict | None" = None,
-    net_approach_summary: "dict | None" = None,
-    error_summary: "dict | None" = None,
-    rally_summary: "dict | None" = None,
-    shots: "list | None" = None,
-) -> "str | None":
-    """Call GPT-4o-mini to generate a grounded scouting report.
-
-    Grounded in the real coach-insight calculators (position / net / error /
-    rally summaries + per-shot records) instead of coarse bounce-zone blobs,
-    so the model cites actual numbers rather than inventing them. Every stat
-    is passed explicitly; the model is instructed to omit any sentence whose
-    stat is N/A.
-    """
-    try:
-        import openai
-
-        duration_sec = round(num_frames / fps) if fps else 0
-        duration_str = f"{duration_sec // 60}m {duration_sec % 60}s"
-
-        handedness = stats.get("handedness", "right")
-
-        fh = stats.get("forehand_count", 0)
-        bh = stats.get("backhand_count", 0)
-        srv = stats.get("serve_count", 0)
-        total_strokes = fh + bh + srv
-
-        # Per-stroke error rate + far-court placement, derived from P1 shots[].
-        per_oob = {"forehand": 0, "backhand": 0, "serve": 0, "unknown": 0}
-        per_total = {"forehand": 0, "backhand": 0, "serve": 0, "unknown": 0}
-        far_left = far_right = 0
-        if shots:
-            for s in shots:
-                if s.get("player") != 1:
-                    continue
-                key = s.get("stroke", "unknown")
-                per_total[key] = per_total.get(key, 0) + 1
-                if not s.get("in", True):
-                    per_oob[key] = per_oob.get(key, 0) + 1
-                if s.get("court_y", 99) < 39 and s.get("in"):
-                    if s.get("court_x", 13.5) < 13.5:
-                        far_left += 1
-                    else:
-                        far_right += 1
-
-        # Accuracy is the analyzed player's OWN shots only (P1), not the
-        # match's combined in/out bounce count.
-        p1_total = sum(per_total.values())
-        p1_oob = sum(per_oob.values())
-        p1_in = p1_total - p1_oob
-        p1_acc = f"{round(p1_in / p1_total * 100)}%" if p1_total > 0 else "N/A"
-
-        def err_rate(key: str) -> str:
-            t = per_total.get(key, 0)
-            return f"{round(per_oob.get(key, 0) / t * 100)}%" if t else "N/A"
-
-        rs = rally_summary or {}
-        rs_total = rs.get("total", 0) or 0
-        total_rallies = rs_total if rs_total > 0 else stats.get("rally_count", 0)
-        avg_length = rs.get("avg_length", "N/A") if rs_total > 0 else "N/A"
-        p1_win_rate = rs.get("p1_win_rate", "N/A") if rs_total > 0 else "N/A"
-        win_rate_str = f"{p1_win_rate}%" if p1_win_rate != "N/A" else "N/A"
-        end_reasons = rs.get("end_reasons", {}) if rs_total > 0 else {}
-
-        ps = position_summary or {}
-        na = net_approach_summary or {}
-        es = error_summary or {}
-
-        prompt = (
-            "You are an assistant coach on a college tennis team writing notes "
-            "for the head coach after watching one recording of one player.\n"
-            "The player is the one closer to the camera (near side, P1).\n"
-            f"Player handedness: {handedness}.\n\n"
-            "Write under 220 words. Address the player as 'you'.\n"
-            "Voice: a coach talking courtside, not an analyst writing a report. "
-            "Plain words. Short sentences mixed with a few longer ones.\n"
-            "Rules:\n"
-            "- Use ONLY the numbers provided. Never invent a statistic. Cite each "
-            "number at most once; do not restate it in another section.\n"
-            "- Call it a recording, never a match. A 2-minute clip is not a match.\n"
-            "- If a stat is N/A, or the sample is under 5 rallies or under 10 shots, "
-            "say the sample is small instead of drawing a conclusion from it.\n"
-            "- No praise words and no evaluation adverbs: never write remarkable, "
-            "impressive, excellent, strong, solid, showcasing, demonstrating, "
-            "notably, effectively, consistently, significantly.\n"
-            "- No consulting verbs: never write leverage, capitalize, enhance, "
-            "optimize, focus on, consider, aim to, strive.\n"
-            "- No 'this suggests' or 'this indicates'. State the observation, then "
-            "the drill or the adjustment.\n"
-            "- No em dashes. No bullet points. No bold.\n"
-            "- Do NOT mention AI, models, cameras, or homography.\n"
-            "- Each section is one to three sentences. Section 6 is ONE imperative "
-            "sentence under 15 words a coach could say between points.\n\n"
-            "Structure your response EXACTLY with these six section headings:\n"
-            "1) Match Snapshot\n"
-            "2) Positioning Tendencies\n"
-            "3) Error Patterns\n"
-            "4) Strengths\n"
-            "5) Areas to Improve\n"
-            "6) One-Line Coaching Adjustment\n\n"
-            "=== MATCH DATA ===\n"
-            f"Duration: {duration_str}\n"
-            f"Total rallies: {total_rallies} | Avg rally length: {avg_length} "
-            f"shots | P1 rally win rate: {win_rate_str}\n"
-            f"Rally end reasons: {end_reasons}\n\n"
-            f"Strokes (near player): Forehand {fh}, Backhand {bh}, Serve {srv} "
-            f"(total {total_strokes})\n"
-            f"Your shot accuracy (P1 shots only): {p1_acc} "
-            f"({p1_in} of {p1_total} of your shots landed in)\n"
-            f"Error breakdown — total P1 errors: {es.get('total', 0)} "
-            f"(long: {es.get('long', 0)}, wide: {es.get('wide', 0)}, "
-            f"net: {es.get('net_err', 0)}, "
-            f"missed returns: {es.get('missed_return', 0)})\n"
-            f"Error rate by stroke: forehand {err_rate('forehand')}, "
-            f"backhand {err_rate('backhand')}, serve {err_rate('serve')}\n"
-            f"Far-court placement (P1 in-bounds shots): left {far_left}, "
-            f"right {far_right}\n\n"
-            "=== POSITIONING (near player, % of frames) ===\n"
-            f"Inside baseline: {ps.get('inside_pct', 'N/A')}% | "
-            f"On baseline: {ps.get('on_pct', 'N/A')}% | "
-            f"5-10 ft behind: {ps.get('behind_5_10_pct', 'N/A')}% | "
-            f"10+ ft behind: {ps.get('behind_10_plus_pct', 'N/A')}%\n\n"
-            "=== NET GAME ===\n"
-            f"Net approaches: {na.get('approaches', 0)} | "
-            f"Win rate on approaches: {na.get('win_pct', 0)}%\n"
-        )
-
-        client = openai.OpenAI()
-        response = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=500,
-            temperature=0.3,
-        )
-        return response.choices[0].message.content
-    except Exception as e:
-        print(f"[SCOUTING] Report generation failed: {e}")
-        return None
-
-
 def _resolve_camera_id(video_path: str) -> str | None:
     """
     Infer an advisory camera hint from the video filename; never override detection.
@@ -1788,8 +1674,8 @@ def _identify_camera_for_video(video_path: str, config: PipelineConfig, court_de
     )
 
 
-def _record_camera_match(supabase, match_id: str, camera_id: str | None, match: CameraMatch, hint: str | None):
-    """Write optional camera metadata; pre-migration failures must not fail a run."""
+def _record_camera_match(attempt: ProcessingAttempt, camera_id: str | None, match: CameraMatch, hint: str | None):
+    """Write the camera decision for this attempt. Diagnostic only: a failed write logs and the run continues."""
     def finite_or_none(value):
         return float(value) if value is not None and np.isfinite(value) else None
 
@@ -1804,14 +1690,19 @@ def _record_camera_match(supabase, match_id: str, camera_id: str | None, match: 
         "keypoint_agrees": match.keypoint_agrees,
     }
     try:
-        supabase.table("matches").update({"camera_id": camera_id, "camera_match": metadata}).eq("id", match_id).execute()
+        attempt.update_metadata({"camera_id": camera_id, "camera_match": metadata})
     except Exception as e:
-        print(f"[Camera] Decision write failed (camera columns may be missing): {e}", flush=True)
+        print(f"[Camera] Decision write failed: {e}", flush=True)
 
 
-def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, config: PipelineConfig = None):
+def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, config: PipelineConfig = None,
+                 attempt_id: str | None = None):
     """
     Main pipeline entry point (Modal-compatible).
+
+    Outside local_mode every database write belongs to processing attempt
+    ``attempt_id`` (claimed by /api/trigger-process); the run stops as soon as
+    that attempt is no longer the recording's current one.
     """
     import sys
     from backend.models import BallDetector, PlayerTracker, BounceDetector, ActionRecognition, PoseStrokeClassifier, TrajectoryRectifier
@@ -1822,7 +1713,12 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
     except Exception:
         pass
 
+    if not local_mode and not attempt_id:
+        raise ValueError("attempt_id is required outside local_mode")
+
     print(f"[Pipeline] Starting — match_id={match_id[:8]}", flush=True)
+    supabase = None
+    attempt: ProcessingAttempt | None = None
     try:
         if config is None:
             config = PipelineConfig()
@@ -1844,7 +1740,6 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
 
         device = config.device
 
-        supabase = None
         # Near-player handedness. Defaults to 'right' if no player_id is
         # bound to this match, the player has no handedness set, or we're in
         # local_mode without DB access. Used inside the swing-classification
@@ -1852,32 +1747,12 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
         near_player_handedness: str = "right"
         if not local_mode:
             supabase = get_supabase()
-            # Heartbeat write — happens BEFORE any model loading so the
-            # frontend's processing pane reaches a non-zero progress value the
-            # moment Modal enters run_pipeline. Was previously delayed until
-            # `update_progress(0.01, "Loading models")` AFTER ~10s of model
-            # imports / weight loads, so users saw STARTING for 30-60s.
-            # Heartbeat lands AFTER /api/trigger-process and app.py's stage
-            # writes already bumped progress to ~0.012. Use 0.018 here so the
-            # bar moves forward (not backward) and the user sees handoff into
-            # the actual pipeline.
-            try:
-                supabase.table("matches").update({
-                    "status": "processing",
-                    "progress": 0.018,
-                    "processing_stage": "Starting pipeline",
-                }).eq("id", match_id).execute()
-                print(f"[Heartbeat] Wrote status=processing progress=0.018 to {match_id[:8]}", flush=True)
-            except Exception as e:
-                # If processing_stage column missing, retry without it.
-                try:
-                    supabase.table("matches").update({
-                        "status": "processing",
-                        "progress": 0.018,
-                    }).eq("id", match_id).execute()
-                    print(f"[Heartbeat] Wrote status=processing progress=0.018 (no stage col)", flush=True)
-                except Exception as e2:
-                    print(f"[Heartbeat] FAILED: {e2}", flush=True)
+            attempt = ProcessingAttempt(supabase, match_id, attempt_id)
+            # Heartbeat BEFORE any model loading so the processing pane moves the
+            # moment Modal enters run_pipeline. 0.018 stays above app.py's stage
+            # writes (~0.012) so the bar never moves backward.
+            attempt.report(0.018, "Starting pipeline")
+            print(f"[Heartbeat] attempt {attempt_id[:8]} started for {match_id[:8]}", flush=True)
 
             # Resolve near-player handedness from matches.player_id ->
             # players.handedness. Failure paths (no player_id, missing
@@ -1912,29 +1787,16 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
             except Exception as e:
                 print(f"[Handedness] lookup failed, defaulting to right: {e}", flush=True)
 
+        # Before any model loads: an unreadable upload would otherwise run every
+        # stage on 0 frames and be stored as done with an unplayable video.
+        _require_readable_video(video_path)
+
         def update_progress(value: float, stage: "str | None" = None):
             pct = round(float(value) * 100, 1)
-            payload: dict = {"progress": round(float(value), 3)}
-            if stage is not None:
-                payload["processing_stage"] = stage
             label = f" — {stage}" if stage else ""
-            if supabase:
-                try:
-                    resp = supabase.table("matches").update(payload).eq("id", match_id).execute()
-                    if hasattr(resp, "data") and resp.data is not None and len(resp.data) == 0:
-                        print(f"[Progress] WARNING {pct}%{label} updated 0 rows (match_id={match_id} not found?)", flush=True)
-                    else:
-                        print(f"[Progress] {pct}%{label}", flush=True)
-                except Exception as e:
-                    if "processing_stage" in payload:
-                        payload.pop("processing_stage")
-                        try:
-                            supabase.table("matches").update(payload).eq("id", match_id).execute()
-                            print(f"[Progress] {pct}%{label} (stage column missing — wrote progress only)", flush=True)
-                        except Exception as e2:
-                            print(f"[Progress] supabase update failed: {e2}", flush=True)
-                    else:
-                        print(f"[Progress] supabase update failed: {e}", flush=True)
+            if attempt is not None:
+                attempt.report(value, stage)  # raises AttemptSuperseded if this run is no longer current
+                print(f"[Progress] {pct}%{label}", flush=True)
             else:
                 print(f"Progress: {pct}%{label}", flush=True)
 
@@ -1989,6 +1851,7 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
         swing_detector = SwingDetector(
             velocity_threshold=config.swing_velocity_threshold,
             ball_proximity=config.swing_ball_proximity,
+            min_gap_seconds=config.swing_min_gap_seconds,
         )
 
         stroke_mode = 'tcn' if tcn_weights_path else 'rule-based'
@@ -2079,8 +1942,8 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
             else:
                 print("[Pipeline] WARNING: Court detection failed on startup frames")
 
-        if not local_mode:
-            _record_camera_match(supabase, match_id, config.camera_id, camera_match, filename_hint)
+        if attempt is not None:
+            _record_camera_match(attempt, config.camera_id, camera_match, filename_hint)
 
         # ---------- Pass 1: Ball + Player tracking + pose extraction ----------
         cap = cv2.VideoCapture(video_path)
@@ -2226,7 +2089,6 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
 
         shot_frames = detect_shot_frames(ball_track)
         shot_frames_set = set(shot_frames)
-        rally_count = calculate_rally_count(shot_frames, fps=fps)
 
         # ---------- Pose-based swing detection + TCN stroke classification ----------
         # New 4-class stroke counts (replaces legacy 3-class counts when TCN runs)
@@ -2238,6 +2100,7 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
                 pose_keypoints_per_frame=pose_keypoints_per_frame,
                 ball_track=ball_track,
                 player_detections=player_detections,
+                fps=fps,
             )
             # Classify each swing's stroke (stored on the event). The
             # ball-proximity gate, stroke counts, and frame_stroke_labels are
@@ -2299,8 +2162,8 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
         # so her hits are inferred from the ball — a far-side direction reversal
         # is P2 sending the ball back. These register a near-side bounce but are
         # NOT classified or labeled (too small to read the stroke).
-        # Calibrated runs only (both need homography); uncalibrated dev runs keep
-        # the raw pose swings untouched.
+        # Calibrated runs only (both need homography); uncalibrated runs keep
+        # and count the raw pose swings.
         if config.enable_stroke_recognition and swing_events:
             gate_on = calibrated_H_ref is not None
             if gate_on:
@@ -2316,22 +2179,23 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
                     ball_track, homography_matrices, court_ref, bounces_all
                 )
                 swing_events = p1_swings + p2_contacts
-
-                pose_stroke_counts = {"Forehand": 0, "Backhand": 0, "Serve/Overhead": 0}
-                frame_stroke_labels = {}
-                for ev in p1_swings:
-                    if not ev.get("contact_ok", True):
-                        continue
-                    label = ev.get("label")
-                    if not label:
-                        continue
-                    pose_stroke_counts[label] = pose_stroke_counts.get(label, 0) + 1
-                    display_end = min(total_frames - 1, int(ev["peak_frame"]) + 30)
-                    for f in range(int(ev["peak_frame"]), display_end + 1):
-                        frame_stroke_labels.setdefault(f, {})[ev["track_id"]] = label
             else:
                 for ev in swing_events:
                     ev["contact_ok"] = True
+
+            # Far-player ball contacts carry no stroke label, so only pose swings count.
+            pose_stroke_counts = {"Forehand": 0, "Backhand": 0, "Serve/Overhead": 0}
+            frame_stroke_labels = {}
+            for ev in swing_events:
+                if not ev.get("contact_ok", True):
+                    continue
+                label = ev.get("label")
+                if not label:
+                    continue
+                pose_stroke_counts[label] = pose_stroke_counts.get(label, 0) + 1
+                display_end = min(total_frames - 1, int(ev["peak_frame"]) + 30)
+                for f in range(int(ev["peak_frame"]), display_end + 1):
+                    frame_stroke_labels.setdefault(f, {})[ev["track_id"]] = label
 
         # Pre-compute the minimap bounce set BEFORE Pass 2. A bounce renders only
         # if the ball actually CROSSED THE NET to reach it (a real rally shot) —
@@ -2554,6 +2418,9 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
             fps=fps,
         )
         rally_summary = build_rally_summary(rallies)
+        # The stored rally_count, the recording page (rally_summary.total) and
+        # the scouting report must agree, so all three come from these rallies.
+        rally_count = len(rallies)
         decisive = rally_summary["p1_wins"] + rally_summary["p2_wins"]
         print(
             f"[Rallies] {rally_summary['total']} rallies | "
@@ -2595,9 +2462,6 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
         )
 
         # ---------- Heatmap generation ----------
-        bounce_heatmap_path = None
-        player_heatmap_path = None
-        player_shot_map_path = None
         local_bounce_path = None
         local_player_path = None
         local_shot_map_path = None
@@ -2632,6 +2496,11 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
             print(f"[Heatmap] Saved: {', '.join(saved)}")
 
         # ---------- Make streamable + upload ----------
+        # Encoding (<=15 min budget) and uploading (<=10 min) are the longest
+        # stretches without a progress write. Heartbeat before each so the
+        # stale-run reaper (20 min of silence) never mistakes them for a dead
+        # run, and so a superseded run stops before it touches Storage.
+        update_progress(0.96, "Encoding your recording")
         streamable_output = make_streamable_mp4(
             local_output_path,
             source_audio_path=original_video_path,
@@ -2639,27 +2508,29 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
         results_path = None
 
         if not local_mode:
-            upload_results = upload_results_parallel(
-                local_video_path=streamable_output,
-                match_id=match_id,
-                local_bounce_path=local_bounce_path,
-                local_player_path=local_player_path,
-                local_shot_map_path=local_shot_map_path,
-            )
-            results_path = upload_results.get("results_path")
-            if not results_path:
-                raise ProcessedVideoUploadError(PROCESSED_VIDEO_UPLOAD_ERROR)
-            bounce_heatmap_path = upload_results.get("bounce_heatmap_path")
-            player_heatmap_path = upload_results.get("player_heatmap_path")
-            player_shot_map_path = upload_results.get("player_shot_map_path")
+            update_progress(0.97, "Saving your recording")
 
-            update_data = {
-                "status": "done",
-                "progress": 1.0,
-                "results_path": results_path,
+            def upload_into(folder: str) -> dict:
+                uploaded = upload_results_parallel(
+                    local_video_path=streamable_output,
+                    storage_dir=folder,
+                    local_bounce_path=local_bounce_path,
+                    local_player_path=local_player_path,
+                    local_shot_map_path=local_shot_map_path,
+                )
+                if not uploaded.get("results_path"):
+                    raise ProcessedVideoUploadError(PROCESSED_VIDEO_UPLOAD_ERROR)
+                return uploaded
+
+            # Uploads go to this run's own Storage folder, and one statement
+            # writes every result and marks the recording done, so a row can
+            # never mix two runs, be "done" with half its data, or point at a
+            # file another run overwrote (backend/pipeline/publish.py).
+            # Heatmaps that failed to upload are stored as null rather than
+            # leaving a previous run's image beside this run's numbers.
+            published = publish_run(supabase.storage, attempt, upload_into, results={
                 "fps": fps,
                 "num_frames": total_frames,
-                # Tennis stats
                 "bounce_count": len(bounces_valid),
                 "shot_count": len(shots_data),
                 "rally_count": rally_count,
@@ -2669,43 +2540,15 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
                 "backhand_count": final_backhand,
                 "serve_count": final_serve,
                 "scouting_report": scouting_report,
-            }
-            # shots column requires the 20260513_add_shots migration — skip gracefully
-            try:
-                supabase.table("matches").update({"shots": shots_data}).eq("id", match_id).execute()
-            except Exception:
-                pass
-            # coverage_grid requires the 20260513_add_coverage_grid migration — skip gracefully
-            try:
-                supabase.table("matches").update({"coverage_grid": coverage_grid}).eq("id", match_id).execute()
-            except Exception:
-                pass
-            # Coach-insight summaries require the 20260513_add_coach_insights migration.
-            # Each is wrapped independently so a partial migration still persists what it can.
-            for col, payload in (
-                ("position_summary", position_summary),
-                ("net_approach_summary", net_approach_summary),
-                ("error_summary", error_summary),
-                ("rallies", rallies),
-                ("rally_summary", rally_summary),
-            ):
-                try:
-                    supabase.table("matches").update({col: payload}).eq("id", match_id).execute()
-                except Exception:
-                    pass
-            if bounce_heatmap_path:
-                update_data["bounce_heatmap_path"] = bounce_heatmap_path
-            if player_heatmap_path:
-                update_data["player_heatmap_path"] = player_heatmap_path
-            # player_shot_map_path requires the column to exist in Supabase;
-            # skip gracefully if not yet migrated
-            if player_shot_map_path:
-                try:
-                    supabase.table("matches").update({"player_shot_map_path": player_shot_map_path}).eq("id", match_id).execute()
-                except Exception:
-                    pass  # column not yet migrated
-
-            supabase.table("matches").update(update_data).eq("id", match_id).execute()
+                "shots": shots_data,
+                "coverage_grid": coverage_grid,
+                "position_summary": position_summary,
+                "net_approach_summary": net_approach_summary,
+                "error_summary": error_summary,
+                "rallies": rallies,
+                "rally_summary": rally_summary,
+            })
+            results_path = published["results_path"]
             print(f"[Pipeline] Done — bounces={len(bounces_valid)}/{len(bounces_all)} shots={len(shots_data)} rallies={rally_count} | in={in_bounds_bounces} out={out_bounds_bounces} | FH={final_forehand} BH={final_backhand} Srv={final_serve}")
 
             # ---------- Storage cleanup: deferred ----------
@@ -2779,15 +2622,20 @@ def run_pipeline(video_path: str, match_id: str, local_mode: bool = False, confi
                 "rally_count": rally_count,
             },
         }
+    except AttemptSuperseded as e:
+        # Reprocessed, reaped as stale, or deleted while this run was working.
+        # The recording's current attempt owns its row; write nothing.
+        print(f"[Pipeline] Stopping without writing results: {e}", flush=True)
+        return {"status": "superseded", "results_path": None}
     except Exception as e:
-        if supabase:
+        if attempt is not None:
             import logging
             logging.exception("Pipeline failed for match %s", match_id)
-            supabase.table("matches").update({
-                "status": "failed",
-                "error": PROCESSED_VIDEO_UPLOAD_ERROR if isinstance(e, ProcessedVideoUploadError) else "Processing failed. Please try again.",
-                "progress": 0
-            }).eq("id", match_id).execute()
+            attempt.fail(
+                PROCESSED_VIDEO_UPLOAD_ERROR if isinstance(e, ProcessedVideoUploadError)
+                else UNREADABLE_VIDEO_ERROR if isinstance(e, UnreadableVideoError)
+                else "Processing failed. Please try again."
+            )
         raise
 
 

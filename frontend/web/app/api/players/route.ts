@@ -53,25 +53,12 @@ export async function GET() {
     const meta = (user.user_metadata ?? {}) as { onboarding_template?: string };
     const includeTemplates = !meta.onboarding_template;
 
-    const SELECT_FULL = 'id, name, position, year, photo_url, handedness, user_id, created_at';
-    const SELECT_NO_OWNER = 'id, name, position, year, photo_url, handedness, created_at';
-    const SELECT_LEGACY = 'id, name, position, year, photo_url, created_at';
-
-    async function tryFetch(cols: string) {
-      let q = supabaseAdmin.from('players').select(cols).order('name', { ascending: true });
-      q = includeTemplates
-        ? q.or(`user_id.is.null,user_id.eq.${user!.id}`)
-        : q.eq('user_id', user!.id);
-      return q;
-    }
-
-    let { data, error } = await tryFetch(SELECT_FULL);
-    if (error && /does not exist/.test(error.message ?? '')) {
-      ({ data, error } = await tryFetch(SELECT_NO_OWNER));
-      if (error && /does not exist/.test(error.message ?? '')) {
-        ({ data, error } = await tryFetch(SELECT_LEGACY));
-      }
-    }
+    const cols = 'id, name, position, year, photo_url, handedness, user_id, created_at';
+    let query = supabaseAdmin.from('players').select(cols).order('name', { ascending: true });
+    query = includeTemplates
+      ? query.or(`user_id.is.null,user_id.eq.${user.id}`)
+      : query.eq('user_id', user.id);
+    const { data, error } = await query;
 
     if (error) {
       console.error('Players fetch error', error);

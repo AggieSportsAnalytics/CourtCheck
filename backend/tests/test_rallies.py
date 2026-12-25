@@ -67,6 +67,17 @@ class TestEventStream:
         assert len(events) == 1
         assert events[0]["frame"] == 50
 
+    def test_skips_swings_that_failed_the_contact_gate(self):
+        # run_pipeline keeps gated-out swings (contact_ok=False) in swing_events
+        # but never counts them as strokes, so they must not lengthen rallies.
+        rejected = {**_make_swing(40, 1, "Forehand"), "contact_ok": False}
+        events = _build_event_stream(
+            bounces=set(),
+            swing_events=[_make_swing(10, 1, "Forehand"), rejected, _make_swing(70, -1000, None)],
+            in_bounds_set=set(),
+        )
+        assert [e["frame"] for e in events] == [10, 70]
+
     def test_unknown_stroke_label_falls_through(self):
         events = _build_event_stream(
             bounces=set(),

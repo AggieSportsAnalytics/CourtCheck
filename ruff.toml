@@ -1,0 +1,11 @@
+# Python lint for backend/ and supabase/ (CONTRIBUTING.md, "Checks"). CI and
+# the pre-commit hook run `ruff check backend supabase`.
+#
+# The gate covers what is always a bug: syntax errors (including syntax newer
+# than Python 3.10, the Modal runtime) and undefined names. The remaining
+# pyflakes findings (unused imports and variables, f-strings without
+# placeholders: 45 on 2026-12-24) are cosmetic; widen `select` as they are fixed.
+target-version = "py310"
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]

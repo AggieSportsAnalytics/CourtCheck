@@ -42,7 +42,7 @@ export default function EmptyState({ coachName, dateLine }: Props) {
         <Prose
           className="text-ink-soft mt-4 max-w-[60ch] text-[1.2rem]"
         >
-          Upload a recording and CourtCheck tracks every shot, bounce, and stroke, then writes up what a coach would notice. Processing takes about 15 minutes.
+          Upload a recording and CourtCheck tracks every shot, bounce, and stroke, then writes up what a coach would notice. Processing takes about 5 to 10 minutes per minute of video.
         </Prose>
         <div className="flex gap-3.5 items-center flex-wrap mt-7">
           <Link
@@ -98,7 +98,7 @@ export default function EmptyState({ coachName, dateLine }: Props) {
               Your first recording.
             </h2>
             <Prose className="text-ink-soft mb-6 max-w-[36ch]">
-              Upload an MP4. In about 15 minutes you get the shot map, court coverage, contact spacing, and a written report.
+              Upload an MP4 to get the shot map, court coverage, contact spacing, and a written report. Processing takes about 5 to 10 minutes per minute of video.
             </Prose>
             <div className="flex gap-6 flex-wrap text-[0.95rem] text-ink-mute">
               <span>

@@ -471,16 +471,18 @@ def test_pipeline_unavailable_hint_uses_detected_homography(pipeline_startup, mo
     assert state.fallback_calls == state.detectors
 
 
-def test_camera_metadata_is_json_safe_and_missing_columns_only_log(monkeypatch, capsys):
+def test_camera_metadata_is_json_safe_and_failed_writes_only_log(monkeypatch, capsys):
     pytest.importorskip("cv2")
     import json
     from unittest.mock import Mock
     import backend.pipeline.run as pipeline
+    from backend.pipeline.attempts import ProcessingAttempt
 
     database = Mock()
+    attempt = ProcessingAttempt(database, "match-id", "attempt-id")
     match = CameraMatch(None, {"sparse": float("nan")}, None, float("nan"), 0, "no_detection",
                         keypoint_scores={"sparse": float("inf")})
-    pipeline._record_camera_match(database, "match-id", "uc_davis_court2", match, "uc_davis_court2")
+    pipeline._record_camera_match(attempt, "uc_davis_court2", match, "uc_davis_court2")
     payload = database.table.return_value.update.call_args.args[0]
     json.dumps(payload, allow_nan=False)
     assert payload == {"camera_id": "uc_davis_court2", "camera_match": {
@@ -488,10 +490,33 @@ def test_camera_metadata_is_json_safe_and_missing_columns_only_log(monkeypatch, 
         "hint": "uc_davis_court2", "scores": {"sparse": None},
         "keypoint_camera_id": None, "keypoint_scores": {"sparse": None}, "keypoint_agrees": None,
     }}
-    database.table.return_value.update.return_value.eq.assert_called_with("id", "match-id")
-    database.table.return_value.update.return_value.eq.return_value.execute.side_effect = RuntimeError("column camera_match does not exist")
-    pipeline._record_camera_match(database, "match-id", None, match, None)
+    by_id = database.table.return_value.update.return_value.eq
+    by_id.assert_called_with("id", "match-id")
+    by_id.return_value.eq.assert_called_with("processing_attempt_id", "attempt-id")
+    by_id.return_value.eq.return_value.execute.side_effect = RuntimeError("connection reset")
+    pipeline._record_camera_match(attempt, None, match, None)
     assert "Decision write failed" in capsys.readouterr().out
+
+
+def test_pipeline_requires_attempt_outside_local_mode():
+    pytest.importorskip("cv2")
+    import backend.pipeline.run as pipeline
+
+    with pytest.raises(ValueError, match="attempt_id"):
+        pipeline.run_pipeline("Court2.mp4", "saved-match")
+
+
+def test_superseded_attempt_stops_without_writing(pipeline_startup):
+    from backend.pipeline.config import PipelineConfig
+
+    state = pipeline_startup
+    database = state.storage.get_supabase.return_value
+    database.rpc.return_value.execute.return_value.data = False  # another attempt owns the row
+    result = state.pipeline.run_pipeline("Court2.mp4", "saved-match", config=PipelineConfig(device="cpu"),
+                                         attempt_id="stale-attempt")
+    assert result == {"status": "superseded", "results_path": None}
+    assert [call.args[0] for call in database.rpc.call_args_list] == ["report_match_progress"]
+    database.table.return_value.update.assert_not_called()
 
 
 def test_pipeline_stores_camera_decision_outside_local_mode(pipeline_startup, monkeypatch, capsys):
@@ -504,9 +529,15 @@ def test_pipeline_stores_camera_decision_outside_local_mode(pipeline_startup, mo
     database = state.storage.get_supabase.return_value
     database.table.return_value.select.return_value.eq.return_value.single.return_value.execute.return_value.data = {}
     with pytest.raises(state.stop):
-        state.pipeline.run_pipeline("Court2.mp4", "saved-match", config=PipelineConfig(device="cpu"))
+        state.pipeline.run_pipeline("Court2.mp4", "saved-match", config=PipelineConfig(device="cpu"),
+                                    attempt_id="attempt-1")
+    heartbeat = database.rpc.call_args_list[0].args
+    assert heartbeat == ("report_match_progress", {"p_match_id": "saved-match", "p_attempt_id": "attempt-1",
+                                                   "p_progress": 0.018, "p_stage": "Starting pipeline"})
     updates = [call.args[0] for call in database.table.return_value.update.call_args_list]
     decision = next(update for update in updates if "camera_match" in update)
+    database.table.return_value.update.return_value.eq.return_value.eq.assert_called_with(
+        "processing_attempt_id", "attempt-1")
     assert decision["camera_id"] == "uc_davis_court4"
     assert decision["camera_match"]["hint"] == "uc_davis_court2"
     assert decision["camera_match"]["reason"] == "matched"

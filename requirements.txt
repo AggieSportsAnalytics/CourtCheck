@@ -18,4 +18,4 @@ modal
 requests>=2.34.2
 ffmpeg-python
 fastapi>=0.137.0  # MAL-2026-4750 (0.136.3) withdrawn as false positive 2026-05-26; 0.137+ are clean releases
-openai
+openai>=2,<3  # Responses API + Structured Outputs (backend/pipeline/scouting.py)

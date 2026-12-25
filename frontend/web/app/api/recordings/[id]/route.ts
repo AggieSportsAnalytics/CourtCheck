@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { removeRecordingFiles } from "@/lib/storage/recordingFiles";
+import { summaryOrNull } from "@/lib/recordings/summaries";
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { checkRateLimit, rateLimitResponse, clientIp } from '@/lib/ratelimit';
@@ -52,61 +54,12 @@ export async function GET(
     const { id } = await params;
 
     const FULL_COLS = "id, name, status, progress, processing_stage, error, results_path, input_path, created_at, fps, num_frames, bounce_heatmap_path, player_heatmap_path, player_shot_map_path, bounce_count, shot_count, rally_count, forehand_count, backhand_count, serve_count, in_bounds_bounces, out_bounds_bounces, scouting_report, player_id, favorited, keypoints, notes, shots, coverage_grid, position_summary, net_approach_summary, error_summary, rallies, rally_summary, camera_id, camera_match";
-    // Pre-migration safety: if a column the API references hasn't been added
-    // to `matches` yet, Postgres returns "column matches.<name> does not
-    // exist". Retry up to N times, each time stripping ONLY the column named
-    // in the error so previously-migrated optional columns keep flowing.
-    // Earlier versions stripped a hard-coded OPTIONAL_COLS list on the first
-    // miss, which silently nulled out summaries the UI depended on (errors,
-    // net approach) the moment a newer column landed mid-deploy.
-    const OPTIONAL_COLS = new Set([
-      "processing_stage",
-      "favorited",
-      "shots",
-      "coverage_grid",
-      "position_summary",
-      "net_approach_summary",
-      "error_summary",
-      "rallies",
-      "rally_summary",
-      "camera_id",
-      "camera_match",
-    ]);
-    let { data, error } = await supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from("matches")
       .select(FULL_COLS)
       .eq("id", id)
       .eq("user_id", user.id)
       .single();
-    // If a column is missing, retry — but strip ONLY the column named in the
-    // error so previously-migrated optionals (error_summary, etc.) keep
-    // flowing. Earlier versions stripped a hard-coded OPTIONAL_COLS list on
-    // the first miss, which silently nulled out summaries the UI depended on
-    // the moment a newer column landed mid-deploy.
-    let activeCols = FULL_COLS.split(", ");
-    let attempt = 0;
-    while (error && typeof error.message === "string" && error.message.includes("does not exist") && attempt < OPTIONAL_COLS.size) {
-      const msg = error.message;
-      const match =
-        msg.match(/column [^.\s]+\.(\w+)/i) ||
-        msg.match(/column ['"`]?(\w+)['"`]?/i) ||
-        msg.match(/'([a-z_][\w]*)' column/i);
-      const missing = match?.[1];
-      if (!missing || !OPTIONAL_COLS.has(missing) || !activeCols.includes(missing)) break;
-      activeCols = activeCols.filter((c) => c !== missing);
-      const retry = await supabaseAdmin
-        .from("matches")
-        .select(activeCols.join(", "))
-        .eq("id", id)
-        .eq("user_id", user.id)
-        .single();
-      // Dynamic select() string can't be inferred by postgrest-js. Runtime
-      // shape is a strict subset of FULL_COLS, so downstream `data.x ?? null`
-      // accessors stay safe.
-      data = retry.data as typeof data;
-      error = retry.error;
-      attempt += 1;
-    }
 
     if (error || !data) {
       return NextResponse.json({ error: "Recording not found" }, { status: 404 });
@@ -192,11 +145,11 @@ export async function GET(
         notes: parseJsonArray(data.notes),
         shots: Array.isArray(data.shots) ? data.shots : [],
         coverageGrid: Array.isArray(data.coverage_grid) ? data.coverage_grid : [],
-        positionSummary: data.position_summary && typeof data.position_summary === "object" ? data.position_summary : null,
-        netApproachSummary: data.net_approach_summary && typeof data.net_approach_summary === "object" ? data.net_approach_summary : null,
-        errorSummary: data.error_summary && typeof data.error_summary === "object" ? data.error_summary : null,
+        positionSummary: summaryOrNull(data.position_summary),
+        netApproachSummary: summaryOrNull(data.net_approach_summary),
+        errorSummary: summaryOrNull(data.error_summary),
         rallies: Array.isArray(data.rallies) ? data.rallies : [],
-        rallySummary: data.rally_summary && typeof data.rally_summary === "object" ? data.rally_summary : null,
+        rallySummary: summaryOrNull(data.rally_summary),
       },
     });
   } catch (e) {
@@ -364,10 +317,10 @@ export async function DELETE(
 
     const { id } = await params;
 
-    // Fetch row first to get storage paths and verify ownership
+    // Fetch the row first to verify ownership
     const { data, error: fetchError } = await supabaseAdmin
       .from("matches")
-      .select("id, input_path, results_path, bounce_heatmap_path, player_heatmap_path, player_shot_map_path")
+      .select("id")
       .eq("id", id)
       .eq("user_id", user.id)
       .single();
@@ -388,31 +341,9 @@ export async function DELETE(
       return NextResponse.json({ error: "Failed to delete" }, { status: 500 });
     }
 
-    // DB row is gone — clean up storage files (non-blocking: log errors but don't return 500)
-    if (data.input_path) {
-      const { error: rawError } = await supabaseAdmin.storage
-        .from("raw-videos")
-        .remove([data.input_path]);
-      if (rawError) {
-        console.error("Storage cleanup error (raw-videos):", rawError);
-      }
-    }
-
-    const resultsPaths = [
-      data.results_path,
-      data.bounce_heatmap_path,
-      data.player_heatmap_path,
-      data.player_shot_map_path,
-    ].filter(Boolean) as string[];
-
-    if (resultsPaths.length > 0) {
-      const { error: resultsError } = await supabaseAdmin.storage
-        .from("results")
-        .remove(resultsPaths);
-      if (resultsError) {
-        console.error("Storage cleanup error (results):", resultsError);
-      }
-    }
+    // DB row is gone — remove every file the recording owns (its upload and all
+    // processing runs' results). Non-blocking: errors are logged, not returned.
+    await removeRecordingFiles(supabaseAdmin, [data.id]);
 
     return new NextResponse(null, { status: 204 });
   } catch (e) {

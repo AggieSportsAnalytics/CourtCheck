@@ -26,6 +26,10 @@ WRIST_RIGHT_IDX = 10
 WINDOW_BEFORE = 15
 WINDOW_AFTER = 30
 
+# velocity_threshold is wrist px per frame at this frame rate; wrist speeds at
+# other frame rates are rescaled to it so the trigger means the same motion.
+REFERENCE_FPS = 30.0
+
 
 class SwingDetector:
     """
@@ -33,30 +37,31 @@ class SwingDetector:
 
     Usage:
         detector = SwingDetector(velocity_threshold=15.0, ball_proximity=300.0)
-        swing_events = detector.detect(pose_keypoints_per_frame, ball_track, player_ids)
+        swing_events = detector.detect(pose_keypoints_per_frame, ball_track, player_ids, fps=60.0)
     """
 
     def __init__(
         self,
         velocity_threshold: float = 15.0,
         ball_proximity: float = 300.0,
-        min_frames_between_swings: int = 15,
+        min_gap_seconds: float = 0.8,
     ):
         """
         Args:
-            velocity_threshold: Wrist speed (px/frame) to count as swing start.
+            velocity_threshold: Wrist speed (px per frame at 30 fps) to count as swing start.
             ball_proximity: Ball must be within this many pixels of the player bbox.
-            min_frames_between_swings: Minimum gap to avoid double-counting one swing.
+            min_gap_seconds: Wrist-speed peaks of one player closer than this are one swing.
         """
         self.velocity_threshold = velocity_threshold
         self.ball_proximity = ball_proximity
-        self.min_frames_between_swings = min_frames_between_swings
+        self.min_gap_seconds = min_gap_seconds
 
     def detect(
         self,
         pose_keypoints_per_frame: list[dict[int, np.ndarray | None]],
         ball_track: list[tuple[float, float] | None],
         player_detections: list[dict[int, list[float]]],
+        fps: float = REFERENCE_FPS,
     ) -> list[dict]:
         """
         Detect swing events across all frames.
@@ -67,6 +72,7 @@ class SwingDetector:
                 The third coordinate is the confidence score.
             ball_track: List of (x, y) or None per frame.
             player_detections: List of {track_id: [x1, y1, x2, y2]} per frame.
+            fps: Frame rate of the video the frames come from.
 
         Returns:
             List of swing event dicts:
@@ -75,12 +81,15 @@ class SwingDetector:
                     "window_start": int,         # first frame of the clip
                     "window_end": int,           # last frame of the clip (inclusive)
                     "track_id": int,
-                    "wrist_velocity": float,     # peak velocity in px/frame
+                    "wrist_velocity": float,     # peak velocity in px/frame at 30 fps
                 }
         """
         n_frames = len(pose_keypoints_per_frame)
         if n_frames == 0:
             return []
+        if not fps or not np.isfinite(fps) or fps <= 0:
+            fps = REFERENCE_FPS
+        min_gap = max(1, int(round(self.min_gap_seconds * fps)))
 
         # Collect all track IDs that appear in any frame
         all_track_ids: set[int] = set()
@@ -92,11 +101,11 @@ class SwingDetector:
         for track_id in all_track_ids:
             wrist_velocities = _compute_wrist_velocities(
                 pose_keypoints_per_frame, track_id, n_frames
-            )
+            ) * (fps / REFERENCE_FPS)
             swing_peaks = _find_velocity_peaks(
                 wrist_velocities,
                 threshold=self.velocity_threshold,
-                min_gap=self.min_frames_between_swings,
+                min_gap=min_gap,
             )
 
             for peak_frame in swing_peaks:
@@ -205,9 +214,16 @@ def _compute_wrist_velocities(
     track_id: int,
     n_frames: int,
 ) -> np.ndarray:
-    """Compute per-frame wrist speed (max of left/right wrist) for one player."""
+    """Compute per-frame wrist speed (max of left/right wrist, px/frame) for one player.
+
+    Pose runs every few frames and each pose is carried forward in between, so a
+    frame that repeats the previous wrists is not a new observation. The motion
+    between two observations is spread over the frames separating them instead
+    of landing as one multi-frame jump on the observing frame.
+    """
     velocities = np.zeros(n_frames, dtype=np.float32)
     prev_left = prev_right = None
+    prev_frame = -1
 
     for i in range(n_frames):
         kps = pose_keypoints_per_frame[i].get(track_id)
@@ -218,12 +234,18 @@ def _compute_wrist_velocities(
         left_xy = kps[WRIST_LEFT_IDX, :2]
         right_xy = kps[WRIST_RIGHT_IDX, :2]
 
-        v_left = float(np.linalg.norm(left_xy - prev_left)) if prev_left is not None else 0.0
-        v_right = float(np.linalg.norm(right_xy - prev_right)) if prev_right is not None else 0.0
-        velocities[i] = max(v_left, v_right)
+        if prev_left is not None:
+            if np.array_equal(left_xy, prev_left) and np.array_equal(right_xy, prev_right):
+                continue
+            moved = max(
+                float(np.linalg.norm(left_xy - prev_left)),
+                float(np.linalg.norm(right_xy - prev_right)),
+            )
+            velocities[prev_frame + 1:i + 1] = moved / (i - prev_frame)
 
         prev_left = left_xy.copy()
         prev_right = right_xy.copy()
+        prev_frame = i
 
     return velocities
 
