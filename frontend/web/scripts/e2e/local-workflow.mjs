@@ -111,7 +111,12 @@ await step('the recording page shows the video, statistics, and scouting report'
   assert.ok(src && src.includes(`/results/${runFolder(state.matchId, state.attempt1)}`), `signed src: ${src}`);
   const res = await fetch(src, { headers: { Range: 'bytes=0-1023' } });
   assert.ok([200, 206].includes(res.status), `video fetch ${res.status}`);
-  if (state.firstRun.scouting_report) await pageA.getByText(/Match Snapshot/i).first().waitFor({ timeout: 10_000 });
+  if (state.firstRun.scouting_report) {
+    // The page titles the report's first section "Snapshot" and shows its text.
+    const firstSentence = state.firstRun.scouting_report.split('\n')[1].split('. ')[0];
+    await pageA.getByText('Snapshot', { exact: true }).first().waitFor({ timeout: 10_000 });
+    await pageA.getByText(firstSentence).first().waitFor({ timeout: 10_000 });
+  }
 }, { firstRun: state.firstRun });
 
 await step('the coach can revisit the recording from the recordings list', async () => {
