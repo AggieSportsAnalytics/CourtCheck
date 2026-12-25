@@ -1,284 +1,287 @@
 # Production activation report — 2026-12-24
 
-Activation of the production-readiness release
-(`feature/courtcheck-production-readiness`, see
-[the sprint report](2026-12-24-production-readiness-sprint.md)).
+Activation of the production-readiness release (pull request
+[#94](https://github.com/AggieSportsAnalytics/CourtCheck/pull/94); details of
+the release in [the sprint report](2026-12-24-production-readiness-sprint.md)).
+All times are PST.
 
-**Outcome: blocked before any production change.** The owner approved a new
-Modal token at 15:45 PST and signed in the GitHub CLI at about 15:55 PST; the
-release pull request (#94, draft) passes CI. Still waiting on the owner:
-`supabase login` (the Supabase CLI refuses to start a login for an agent) and
-revoking the exposed Modal tokens in the dashboard (no CLI or API for it). The
-production database, `main`, Vercel production, and Modal production are
-exactly as they were before this activation. Everything that does not need
-those steps is done, and the remaining steps are listed in order at the end.
+**Outcome: CourtCheck is live on the release.** The production database was
+migrated and verified (16:30), the release was merged into `main` (16:35),
+Vercel production redeployed from it, and the Modal worker was redeployed
+(16:38). The production smoke tests pass, the scouting reports come from
+`gpt-6.1-terra`, and the three-hour timeout is confirmed (a 34-minute job ran
+to its last stage). One blocker predates the release and needs the owner's
+decision: **Supabase rejects any upload over 50 MiB, including the worker's
+processed videos**, so recordings longer than about 2–2½ minutes cannot
+complete (section 7). The two exposed Modal tokens still have to be revoked in
+the dashboard.
 
 ## Status
 
 | Step | Status | Result |
 |---|---|---|
-| Inspect authentication | Completed | Git push credentials and the Vercel CLI (`amaj-4063`) work. GitHub CLI, Supabase CLI: not logged in. Modal: the exposed tokens are still the active ones. |
-| Rotate the Modal token | **Partly done** | New `courtcheck` token created, verified, and active since 15:45 PST. The two exposed tokens still authenticate (checked 15:48 PST) until revoked in the dashboard. |
-| Supabase CLI login | **Blocked** | Only the owner can run `supabase login`: started by an agent, the CLI answers "You can't log in for your human". |
-| Production database migration | Not attempted | Needs the Supabase login. Production checked read-only (below). |
-| Release checks | Completed | All pass, including CI replicated on Python 3.10 (one CI break found and fixed). |
-| Push `feature/courtcheck-production-readiness` | Completed | Pushed without force. |
-| Pull request | Completed (draft) | [#94](https://github.com/AggieSportsAnalytics/CourtCheck/pull/94) into `main`, opened as a draft so it cannot be merged before the migration. All 12 checks pass (CI, CodeQL, pip-audit, npm audit, TruffleHog, Vercel preview) after one test-harness fix. |
-| Merge into `main` | Not attempted | Must wait for the migration: the new code calls database functions production does not have yet. |
-| Vercel production deployment | Not attempted | Follows the merge. The release branch's preview build succeeded on Vercel. |
-| Modal deployment | Not attempted | Needs the migration first. Production still runs the September worker (`gpt-4o-mini`). |
-| Production smoke tests | Not attempted | Need both deployments. |
-| Three-hour timeout validation | Not attempted in production | Needs the Modal deployment. |
-| GPU cost estimate, stale copy list | Completed | Below. |
+| Modal token rotation | **Partly done** | New `courtcheck` token since 15:45. The exposed tokens `ak-b8zw…Rzn` and `ak-AGCP…2gC` still work until the owner revokes them (Modal has no CLI or API for that). |
+| Supabase CLI login | Completed | By the owner, 16:17. (The CLI refuses logins started by an agent.) |
+| GitHub CLI login | Completed | By the owner (device sign-in), about 15:55. |
+| Production database migration | **Completed and verified** | 4 migrations, 16:30:22–16:30:34, after the owner approved two deviations from the rehearsed plan (section 2). |
+| Release checks and CI | Completed | All 12 checks on #94 pass. |
+| Merge into `main` | Completed | #94 merged with a merge commit at 16:35:38: `main` = `953f596f`. |
+| Vercel production | Completed | Deployment from `953f596f`, Ready, at https://courtcheck-rho.vercel.app. |
+| Modal production | Completed | `tennis-modal` v136 from `953f596`, 16:38. |
+| Production smoke tests | Completed | All functional checks pass; the long-recording checks hit the upload limit (section 6). |
+| Three-hour timeout | **Validated** | An 8-minute recording's GPU job ran 34 minutes (past the old 30-minute limit) to its last stage. It then failed to save its result: the processed video exceeded the 50 MiB upload limit (section 7). |
+| Scheduled maintenance | Completed | Runs every 15 minutes; the 16:45 and 17:00 runs failed the 13 stuck recordings, as rehearsed. |
+| Uploads and results over 50 MiB | **Blocked (pre-existing)** | The Supabase project's upload limit rejects raw uploads over 50 MiB and processed videos over 50 MiB; recordings longer than about 2–2½ minutes cannot complete (section 7). |
 
 ## 1. Credentials
 
-- **Modal.** `~/.modal.toml` holds two profiles, and both tokens were in the
-  file when it was printed during the sprint: `courtcheck` (`ak-b8zw…Rzn`,
-  created 2026-09-12, workspace `courtcheck`) and `anikmajumdar`
-  (`ak-AGCP…2gC`, created 2026-06-17, personal workspace). Modal creates tokens
-  only in a browser (the `modal token new` approval page or the dashboard) and
-  revokes them only in the dashboard; the CLI has no revoke command.
-  - 12:5x PST: the first approval request (code 457-23J) went unanswered and
-    was cancelled.
-  - 15:45 PST: at the owner's request a new request (code V4F-MBQ) was sent and
-    approved. The new token `ak-tOda…uII` is now the `courtcheck` profile's
-    token; Modal verified it, and it can see the deployed `tennis-modal` app.
-  - 15:48 PST: **the old `courtcheck` token still authenticates**, so it has
-    not been revoked yet; `ak-AGCP…2gC` was not rotated either.
-
-  No token value appeared in any output, commit, or report.
-- **Supabase.** `supabase projects list`: "Access token not provided". The CLI
-  refuses to log in on behalf of a person. No other route to the database was
-  used (for example a password from Vercel's environment); the migration
-  waits for the owner's login.
-- **GitHub.** At first `gh` was not logged in (no keychain credential was
-  extracted to work around that). At about 15:55 PST the owner approved a
-  device sign-in that this session started: `gh` is logged in as
-  `AnikMajumdar` (scopes `repo`, `read:org`, `gist`; permission `WRITE`). `main`
-  has no branch protection and no required checks; the release still goes
-  through a pull request and CI, as earlier releases did. The git credential
-  helper (`osxkeychain`) was not changed.
-- **Vercel.** CLI logged in as `amaj-4063`. Project `courtcheck`
-  (`amaj-4063s-projects`), root `frontend/web`, production branch `main`,
-  deploys from GitHub on every push.
+- **Modal.** `~/.modal.toml` held two profiles whose tokens were printed during
+  the sprint: `courtcheck` (`ak-b8zw…Rzn`, created 2026-09-12) and
+  `anikmajumdar` (`ak-AGCP…2gC`, created 2026-06-17). At 15:45 the owner
+  approved a new `courtcheck` token (`ak-tOda…uII`), which Modal verified and
+  which deployed v136. At 15:48 the old `courtcheck` token still authenticated.
+  Revocation happens only in the Modal dashboard, and Computer Use (to click
+  through it) cannot be enabled in an unattended session. No token value
+  appeared in any output, commit, or report.
+- **Supabase.** The owner ran `supabase login` (16:17); the CLI is linked to
+  project CourtCheck. Production changes required the CLI's `--yes` consent
+  flag, used only for the operations the owner approved.
+- **GitHub.** `gh` is logged in as `AnikMajumdar` (write access). `main` has no
+  branch protection; the release still went through a pull request and CI.
+- **Vercel.** The CLI (`amaj-4063`) was used read-only. The project deploys
+  `main` from GitHub; no Vercel setting was changed.
 
 ## 2. Production database
 
-**Migration status: not applied.** Production has none of the four pending
-migrations (`claim_match_processing` answers 404).
+### Before applying: two deviations from the rehearsed plan
 
-**Read-only check of production on 2026-12-24, about 12:50 PST** (service-role
-reads only), identical to the morning's baseline:
+The read-only snapshot (`supabase/ops/inspect_production.sql`) showed three
+things the rehearsal had not modeled:
 
-| | Count |
-|---|---|
-| Recordings (`matches`) | 43: 27 done, 10 pending, 3 processing, 3 failed |
-| Audit rows (`audit_log`) | 8,663 (7,402 of them progress-only, counted in the morning) |
-| Players | 190 |
-| Accounts (`auth.users`) | 102 |
+1. **Migration history existed.** 4 entries recorded through the dashboard by
+   kennyle9001 on 2026-05-21 (`20260521015308`, `20260521082505`,
+   `20260521094403`, `20260521095312`). Their SQL is the same as the
+   repository's `20260520000000` and `20260521000000`–`02` (the repository's
+   `rls_hardening` only adds an existence check). The CLI refuses to push while
+   the remote history has versions it cannot find locally.
+2. **`pg_cron` was not installed** (available, version 1.6.4).
+3. **A foreign key no repository migration creates:** `matches.user_id →
+   auth.users` (`runs_user_id_fkey`, no `ON DELETE` rule). Deleting a coach who
+   owns recordings therefore fails today; the documentation had assumed the
+   recordings would be orphaned.
 
-**The plan is unchanged from the rehearsal.** No file in
-`supabase/migrations` or `supabase/rollback` changed after
-`96c5d650` (10:20). The rehearsal on a copy of production passed after that,
-on the final branch: all 43 recordings unchanged, account deletion identical
-(36 accounts deleted, 3 blocked by `matches_player_id_fkey`), all 8,663 audit
-rows kept through the migrations and a maintenance run, and rollback restores
-the data. The sequence (`supabase/README.md`, "Applying migrations to
-production"):
+A rehearsal on a copy of production with production's real foreign keys
+passed: all 43 recordings unchanged, all 8,663 audit rows kept, account
+deletion identical before and after (26 of 39 probe accounts blocked by
+`runs_user_id_fkey`, 13 deleted), rollback clean. The pending migrations
+contain no `DROP`, `RENAME`, `TRUNCATE`, or data `DELETE`, and leave foreign
+keys unchanged. **The owner approved** (16:26) marking the 4 dashboard entries
+reverted and enabling pg_cron.
 
-1. record the 20 legacy versions `20260401000000` … `20260914000000` as
-   applied (`supabase migration repair`); `20260910000000` is recorded, never
-   run, because running it could change account deletion;
-2. dry run, which must list exactly `20261223000000_matches_integrity`,
-   `20261223000001_processing_attempts`, `20261223000002_maintenance`, and
-   `20261224000000_processing_run_storage`;
-3. push those four (each one transaction; none deletes a row or changes a
-   foreign key);
-4. verify with the inspection query, `check_schema`, and the counts above.
+### What was run
 
-**Expected after the migration** (rehearsed, not a defect): the scheduled
-maintenance job's first run, within 15 minutes, marks the 3 recordings stuck in
-`processing` since October and the 10 abandoned `pending` uploads as `failed`,
-with a message telling the coach what to do. No row is deleted; each of those
-status changes adds an audit row, so the audit count will grow above 8,663
-while every existing row stays.
+| Time | Operation | Result |
+|---|---|---|
+| 16:27:51 | Data fingerprints (read-only) | 43 recordings, 8,663 audit rows (7,402 progress-only), 190 players, 102 accounts, 16 + 108 Storage objects |
+| 16:28:15 | `migration repair --status reverted` (the 4 dashboard versions) | History rows removed; no SQL run; their full contents saved before |
+| 16:28:22 | `migration repair --status applied` (the 20 repository versions) | Recorded; none run |
+| 16:28:28 | `db push --dry-run` | Exactly the 4 pending migrations; no seeds or roles |
+| 16:30:17 | Fingerprints again | Identical |
+| 16:30:22–16:30:34 | `db push --remote --skip-vault` | `20261223000000_matches_integrity`, `20261223000001_processing_attempts`, `20261223000002_maintenance` (which installed pg_cron and scheduled the job), `20261224000000_processing_run_storage` |
 
-## 3. Git
+### Verification
+
+- **Data unchanged by the migration** (16:30:40, before the first scheduled
+  run): every fingerprint identical — all 43 recordings (their original
+  columns; `notes` compared as JSON), all 8,663 audit rows byte for byte, all
+  players, accounts, and Storage objects.
+- **Schema:** `supabase migration list` shows 24 versions applied, none only
+  local or only remote; `python -m backend.tools.check_schema`: "Schema matches
+  what the code expects." The inspection diff shows only the intended changes:
+  pg_cron and the `courtcheck-maintenance` job (every 15 minutes), the new
+  columns and checks, `notes` as `jsonb`, owner-only read access on `matches`
+  in place of the three permissive policies, and the new functions (service
+  role only; `complete_match_processing` enforces per-run paths).
+- **Foreign keys identical before and after**, so account deletion is
+  unchanged.
+- **RLS from outside:** anonymous requests get 401 on recordings and 0 rows on
+  players and audit rows; the new functions are not reachable anonymously.
+- **Scheduled maintenance:** the 16:45 run expired the 10 uploads abandoned
+  since October/November ("The upload did not finish. Upload the recording
+  again."); the 17:00 run failed the 3 recordings stuck in processing
+  ("Processing stopped responding. Press Reprocess to try again."). The audit
+  log shows exactly 13 updates to original recordings since the migration,
+  changing only `status`, `error`, `progress`, `processing_finished_at`, and
+  `updated_at`. All 43 recordings remain: 27 done, 16 failed.
+- **Audit rows:** the original 8,663 are byte-identical after the migration,
+  both maintenance runs, and the smoke tests; new rows are only added (8,693 at
+  17:01).
+- **Existing coach accounts:** untouched (the `auth` schema is not changed by
+  any migration; 102 accounts before, plus the test account).
+
+## 3. Git and release
 
 | | |
 |---|---|
-| Release branch | `feature/courtcheck-production-readiness`, pushed to `origin` |
-| Release head before this report | `9d33a074` |
-| `main` (local and remote) | `0d67395afc4bf71fa34c4d3ce292cc807101aa1f`, unchanged; no merge, no push |
-| Range over `main` | 65 non-merge commits before this report, all Conventional Commits; `main` is an ancestor (no conflicts possible) |
-| Feature branches | the sprint's 13, plus `fix/modal-sdk-compat`, `fix/codeql-test-alerts` (below), and `docs/production-activation-report` (this report); all merged into the release branch with `--no-ff` |
-| Established merge strategy | GitHub pull requests; multi-commit branches merged with a merge commit (`#82`, `#86`, `#89`) |
+| Release branch | `feature/courtcheck-production-readiness` (pushed, never forced) |
+| Pull request | [#94](https://github.com/AggieSportsAnalytics/CourtCheck/pull/94), 12 of 12 checks green, merged with a merge commit |
+| `main` | **`953f596f`** (merge of `0d67395a` and `be7815b7`), the commit Vercel and Modal deployed |
+| Feature branches | the sprint's 13, plus `fix/modal-sdk-compat`, `fix/codeql-test-alerts`, `docs/production-activation-report`, `docs/production-schema-facts`, `fix/e2e-report-heading`, `docs/production-activation-results`; all merged into the release branch with `--no-ff` and kept |
 
-**Release checks (all on the release branch):**
-
-| Check | Result |
-|---|---|
-| Backend tests, Python 3.12 (`.venv`, Modal SDK 1.5.0) | 242 passed, 7 skipped |
-| Backend tests, Python 3.10 with a fresh `requirements.txt` install (as CI) | 242 passed, 7 skipped, after the fix below |
-| `ruff check backend supabase` | Pass |
-| Database tests, PostgREST contract | Pass |
-| Frontend lint / typecheck / tests | 0 errors (4 warnings) / pass / 14 of 14 |
-| Frontend production build with CI's placeholder environment | Pass |
-| Vercel preview build of the release branch (real environment) | Ready in 38 s; previews require Vercel login |
-| Conventional Commits over `main..HEAD` (CI's check) | Pass |
-| gitleaks over the 65 commits in `main..HEAD` | No leaks |
-| Committed env files, media, weights, logs, caches | None (`.env.example` holds placeholders only) |
-
-**Fixes made during the release checks.**
-
-- Replicating CI on Python 3.10 with a fresh install failed 11 tests:
-  `requirements.txt` does not pin `modal`, a fresh install gets Modal SDK
-  1.6.4, and 1.6 removed `Function.get_raw_f()`, which the webhook tests and
-  `backend/tools/local_worker.py` used. `fix/modal-sdk-compat` (`09d43706`)
-  switches them to the public `.local()`, which works in 1.5 and 1.6.
-  Production code paths were not affected.
-- CodeQL on #94 reported two alerts in test tooling. The PostgREST contract
-  test wrote its fixed, test-only JWT secret to a temporary config file;
-  `fix/codeql-test-alerts` (`f325b132`) passes the settings through the
-  environment instead. The end-to-end script uploads a test file to a local
-  stack's signed upload URL by design (it refuses hosted URLs); that alert
-  (#40) was dismissed as "used in tests" with that explanation. No open
-  code-scanning alerts remain on #94.
-
-GitHub reports 22 Dependabot alerts on the current `main` (4 critical, 4 high,
-14 moderate). The release replaces the dependencies behind most of them (for
-example `next` 16.3.8 → 16.5.3); on the release branch `npm audit` reports 0
-and `pip-audit` only the exceptions documented in `dep-scan.yml`. Re-check the
-alerts after the merge.
+Fixes made during the release: Modal SDK 1.6 dropped `Function.get_raw_f()`,
+which broke the webhook tests in CI (`09d43706`); CodeQL flagged the contract
+test writing its test-only JWT secret to a file (`f325b132`; the end-to-end
+alert was dismissed as "used in tests"); the local end-to-end check looked for
+"Match Snapshot" while the page shows "Snapshot" (`9dc94a0a`, caught by the
+production smoke test). This report and those last fixes reach `main` in a
+follow-up pull request.
 
 ## 4. Vercel
 
-- **Production:** unchanged. Current deployment
-  `courtcheck-aouz8gs37-amaj-4063s-projects.vercel.app` (2026-10-01), served at
-  **https://courtcheck-rho.vercel.app**.
-- **Release preview:** `courtcheck-153jn0qtl-amaj-4063s-projects.vercel.app`,
-  Ready. Preview deployments use the production Supabase variables, and the
-  new routes need the new database functions, so features that start
-  processing will not work there until the migration; they are behind Vercel
-  login.
-- **Environment:** the five variables the app reads (`NEXT_PUBLIC_SUPABASE_URL`,
-  `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`,
-  `MODAL_FUNCTION_URL`, `MODAL_WEBHOOK_SECRET`) are set for Production (names
-  checked; values not read). The webhook keeps its URL (`process_video`), so
-  `MODAL_FUNCTION_URL` needs no change.
+Deployment `courtcheck-n7l6fmcn2-amaj-4063s-projects.vercel.app`, created
+16:35:47, Ready, aliased to **https://courtcheck-rho.vercel.app**; GitHub
+records it as the Production deployment of `953f596f`. Live checks: the sign-in
+page loads, signed-out visitors go to the landing page, protected APIs answer
+401. The five environment variables the app reads are set for Production; the
+webhook URL did not change.
 
 ## 5. Modal and AI models
 
-- **Production now:** app `tennis-modal`, deployed in September, calling
-  `gpt-4o-mini`. **OpenAI shuts that model down on 2027-01-14**; after that,
-  new recordings get no scouting report until the new worker is deployed
-  (processing itself still succeeds).
-- **Release configuration:** `gpt-6.1-terra` (reasoning effort `low`) with
-  `gpt-6-luna` asked once as fallback, set only in
-  `backend/pipeline/config.py`; `openai-secrets` sets no model override. No
-  active code path uses a GPT-4-series model. Verified live on the production
-  OpenAI account during the sprint; the deployed worker can only be verified
-  after `modal deploy`.
-- **Secrets:** `supabase-secrets`, `openai-secrets`, and `webhook-secret` exist
-  (names checked) and were used successfully by the sprint's A10G runs.
-- **Timeout:** the release sets `GPU_JOB_TIMEOUT_SECONDS = 10800` (3 hours) on
-  `process_recording`. Modal allows 1 second to 24 hours. Production
-  validation is pending; see section 6.
-- **Risk:** both images use Python 3.10, and Modal warns that client 1.7.0
-  drops Python 3.10. Deploy with the current client (1.5.0 in `.venv`) or
-  move the images to Python 3.11+ (with a test run) before upgrading.
+- `tennis-modal` **v136**, deployed 16:38 by `amaj` with client 1.5.0 from
+  `953f596` (v135 was the September build from a working tree with uncommitted
+  changes). Webhook: `https://courtcheck--tennis-modal-process-video.modal.run`;
+  an unauthenticated POST gets 401.
+- **Models:** the production log of the smoke run shows `[SCOUTING]
+  model=gpt-6.1-terra effort=low ok=True served_by=gpt-6.1-terra attempts=1
+  latency=6.6s` and "Report written by gpt-6.1-terra". `gpt-6-luna` is the
+  configured fallback (not needed in these runs). No production path calls a
+  GPT-4-series model, so the 2027-01-14 shutdown of `gpt-4o-mini` no longer
+  matters.
+- **Secrets:** `supabase-secrets`, `openai-secrets`, `webhook-secret` in use
+  (names only checked; values never read).
+- **Timeout:** `process_recording` is deployed with
+  `GPU_JOB_TIMEOUT_SECONDS = 10800` (3 hours); section 6.
 
-## 6. Smoke tests and timeout validation: not attempted
+## 6. Production smoke tests
 
-Production smoke tests need the migrated database and both deployments.
-Planned once they exist, using a dedicated test coach account created for this
-purpose (no existing coach data touched):
+Dedicated test account `courtcheck-smoke-test@example.com`; clips cut from the
+team's own footage of the new camera angle (`newFootage/`, not in git). No
+existing coach data was used or changed.
 
-1. sign in on https://courtcheck-rho.vercel.app; upload a 15-second clip; check
-   the processing run, the Modal job, results under
-   `results/<id>/runs/<attempt>/`, a report from `gpt-6.1-terra`, and the
-   recording page;
-2. upload a non-video through the API; expect `failed` with "This file could
-   not be read as a video…";
-3. reprocess the clip; expect a new run folder and the previous run's files
-   deleted;
-4. **timeout:** upload an 8-minute recording. At the measured 4.6 s of A10G
-   time per second of 30 fps video it needs about 37 minutes, which the old
-   30-minute limit could not finish; completion proves the new limit is
-   active. Cost about $0.70.
+| Check | Result |
+|---|---|
+| Coach signs in and reaches the dashboard (after onboarding) | Pass |
+| Upload → processing run → Modal job → results | Pass: 61 s from upload to done; GPU job 53 s; files only in `results/<id>/runs/<attempt>/` |
+| Scouting report by `gpt-6.1-terra` saved | Pass (800 characters; production log above) |
+| Recording page: video, statistics, report | Pass: video served (HTTP 206); "Snapshot" section shows the report's text |
+| Invalid upload (not a video, sent through the API) | Pass: failed before any model loaded, with "This file could not be read as a video. Upload the original recording (MP4 or MOV) and try again."; no result files |
+| Reprocess | Pass: new attempt, results in a new run folder, the previous run's files deleted |
+| Browser console | No unexpected errors |
+| Upload of an 8-minute, 125 MB recording | **Rejected by Supabase: 413 "The object exceeded the maximum allowed size"** (section 7) |
+| **Three-hour timeout:** 8-minute recording (42 MiB, 720p) named "Court2 …" (the slower calibrated path) | **Timeout validated; run failed at saving.** The job ran 16:56:04–17:30:13 (34 min) and reached "Saving your recording": under the old limit it would have been killed at 17:26. Storage then rejected the processed video (413 Payload Too Large on the resumable upload); the run deleted its partial results folder and failed with "The analyzed video could not be saved. Press Reprocess to try again." |
 
-Evidence so far: the A10G runs on 2026-12-24 (15 seconds of video in 83.5 s; 2
-minutes in 567 s), the code (`backend/app.py`), and Modal's documented limits.
+## 7. Blocker: uploads and results over 50 MiB are rejected
 
-## 7. Estimated A10G cost per 15-minute recording
+The `raw-videos` bucket allows 2 GiB and `results` 500 MiB, but the Supabase
+project's global upload limit is lower: a 49 MiB test object was accepted and a
+51 MiB one rejected with 413 (both probe objects deleted). That is Supabase's
+default limit, and on the Free plan it cannot be raised. It applies twice:
 
-Inputs: measured on the A10G with the production image, 2026-12-24 (about
-0.154 s of job time per frame, plus about 15 s fixed); Modal's list prices on
-the same day (A10 GPU $0.000275/s, CPU $0.0000131 per core-second, memory
-$0.00000222 per GiB-second); assumed 2 CPU cores and 8 GiB in use (not
-measured).
+- **Raw uploads:** an 8-minute, 125 MB recording was rejected in the browser
+  ("Upload failed (400) … 413 Payload too large"). The app accepts 15-minute
+  recordings but does not check the size first, so the coach learns this only
+  after uploading.
+- **Processed videos:** the worker's upload of the annotated video is rejected
+  the same way. The 8-minute test recording uploaded fine at 42 MiB, ran its
+  full 34-minute GPU job, and then failed at the last step. At the observed
+  ~3 Mbit/s of processed video, anything longer than about 2–2½ minutes fails
+  like this, after the GPU time is spent. The message tells the coach to press
+  Reprocess, which cannot help until the limit changes.
 
-| 15-minute recording | Job time | GPU | CPU + memory | Total per run |
-|---|---|---|---|---|
-| 30 fps (27,000 frames) | about 70 min | $1.15 | about $0.18 | **about $1.35** |
-| 60 fps (54,000 frames) | about 2 h 19 min | $2.29 | about $0.37 | **about $2.65** |
+Every production recording so far is 63 seconds or shorter, which is
+consistent with this. Options (owner's decision; plan and costs are outside
+this release's scope):
 
-- **Retries:** the Modal function has no automatic retries, so each run is one
-  job. A coach's Reprocess is a full extra run; at one reprocess per ten
-  recordings, budget about $1.50 (30 fps) or $2.90 (60 fps) per recording.
-- **Failed jobs:** an unreadable upload now fails before any model loads
-  (about $0.01). A run that crashes costs the time used until then. A hung job
-  holds the GPU until the 3-hour timeout: worst case about $3.20.
-- **Before the release:** every recording over about 6 minutes (30 fps) ran
-  into the 30-minute limit, so each attempt cost about $0.55 and produced
-  nothing.
-- **Not included:** Modal plan credits, OpenAI (about $0.002 per report),
-  Supabase Storage and egress.
+- raise the limit in Dashboard → Storage → Settings (on the Pro plan it can go
+  far above the buckets' limits), which fixes both;
+- or keep it, and make the app reject long or large recordings before upload
+  (`frontend/web/hooks/useVideoUpload.ts`) with an honest limit of about
+  2 minutes.
 
-## 8. Remaining limitations and decisions
+Related: the `results` bucket allows 500 MiB per object; at 60 fps a processed
+15-minute recording could approach that once the global limit is raised.
 
-- **Stroke counts:** on 38 hand-labelled near-player contacts, the pipeline
-  counts 49 strokes, of which 35 are real (precision 71%, recall 92%).
-  Far-player strokes are not classified. Treat counts as approximate.
+## 8. Estimated A10G cost per 15-minute recording
+
+Measured on the A10G with the production image on 2026-12-24. Speed depends on
+the path a recording takes: a filename with a court number ("Court2 …") loads
+that court's calibration and runs extra far-court passes; otherwise the court is
+detected per recording. Prices: Modal list prices that day (A10
+$0.000275/s; CPU and memory added for an assumed 2 cores and 8 GiB, about
+$0.000044/s).
+
+| 15-minute recording | Job time | Cost per run |
+|---|---|---|
+| No court name, 30 fps (2-minute benchmark: 250 s) | about 30 min | **about $0.57** |
+| No court name, 60 fps | about 59 min | about $1.13 |
+| Court name, 30 fps (2-minute benchmark: 567 s) | about 70 min | **about $1.33** |
+| Court name, 60 fps | about 2 h 19 min | about $2.66 |
+
+- No automatic retries are configured, so each run is one job; each Reprocess
+  is a full extra run. At one reprocess in ten recordings, add 10%.
+- Failed jobs: an unreadable upload fails before any model loads (about
+  $0.01); a crash costs the time used; a hung job holds the GPU until the
+  3-hour timeout (at most about $3.45).
+- While uploads are capped at 50 MiB, recordings longer than about 2–2½
+  minutes use their full GPU time and then fail to save (the 8-minute test:
+  34 minutes, about $0.65 wasted); shorter ones cost under about $0.20.
+- Not included: Modal plan credits, OpenAI (about $0.002 per report), Supabase
+  Storage and egress.
+
+## 9. Remaining limitations, risks, and decisions
+
+- **Upload limit** (section 7): blocks real-length recordings.
+- **Modal tokens:** revoke the two exposed tokens (section 10).
+- **Stroke counts** are approximate: on 38 hand-labelled near-player contacts,
+  49 strokes counted, 35 real (precision 71%, recall 92%). Far-player strokes
+  are not classified.
 - **Court-position analytics** (bounces in/out, shot map, positions, errors)
   are wrong whenever the court is misplaced. Camera identification matched
   none of the recordings examined; the newer UC Davis camera angle has no
-  calibration, and both fallbacks misplace its court.
-- **Recording limits and pricing:** unchanged (15-minute cap). Whether about
-  $1.35–2.65 per 15-minute recording is acceptable, or the cap should be
-  lower, is the owner's decision.
-- **Processing-time promises still saying 15 minutes** (not edited: the
-  landing page is a locked design file, and the mocks are design history):
-  - `frontend/web/public/landing.html` (live): lines 1141, 1194 ("Ready in
-    about 15 minutes"), 1195, 1218, 1239;
-  - `docs/brand-drop/mocks/landing.html`: lines 1226 ("under fifteen
-    minutes"), 1280, 1304;
-  - `docs/brand-drop/mocks/dashboard-empty.html`: lines 849, 925.
+  calibration, and both fallbacks misplace its court. A "Court2" filename on
+  that footage loads a calibration that does not fit it.
+- **Account deletion** is unchanged and still undecided: today, deleting a
+  coach who owns recordings fails (`runs_user_id_fkey`). Databases built from
+  the repository lack that key; production has it
+  (`supabase/README.md`, "Account deletion").
+- **Older recordings** keep their stored numbers until reprocessed.
+- **Processing-time copy:** the app's pages say "about 5 to 10 minutes per
+  minute of video" (the measured range is about 2–5 at 30 fps, double at 60
+  fps). Still promising 15 minutes, not edited (locked design files):
+  `frontend/web/public/landing.html` lines 1141, 1194, 1195, 1218, 1239;
+  `docs/brand-drop/mocks/landing.html` lines 1226, 1280, 1304;
+  `docs/brand-drop/mocks/dashboard-empty.html` lines 849, 925.
+- **Modal client:** both images use Python 3.10, which Modal client 1.7 will
+  not support; deploy with 1.5/1.6 until the images move to 3.11+.
+- **Dependabot** reported 22 alerts on the old `main`; re-check them now that
+  the release replaced most of those dependencies.
+- **Test data left in production** (test account `0e7e0993`,
+  `courtcheck-smoke-test@example.com`, no players): recordings `70aa22c2`
+  (done), `b2c4fa07` and `0b06d0af` (failed, invalid uploads), `14461052` and
+  `1b171a45` (empty, from the rejected 125 MB uploads; the maintenance job
+  expires them after 24 hours), and `c8ad9b96` (the timeout run; failed at
+  saving, see section 6). They can be deleted from that account's Recordings
+  page; deleting the account itself fails while it owns recordings.
 
-  The app's own pages say "about 5 to 10 minutes per minute of video".
-- **Account deletion policy:** still undecided; unchanged by the release.
-- **Modal tokens:** both exposed tokens remain valid until revoked; the
-  deployment itself will use the new token.
+## 10. What is left
 
-## 9. What is needed, in order
-
-1. **Owner, about 5 minutes:**
-   - Modal dashboard → `courtcheck` workspace → Settings → API Tokens: revoke
-     `ak-b8zw…Rzn` (created 2026-09-12). Keep `ak-tOda…uII` (created
-     2026-12-24 15:45), the new one. In `anikmajumdar`, revoke `ak-AGCP…2gC`
-     and, if that profile is still used, run
-     `.venv/bin/modal token new --profile anikmajumdar`.
-   - In a terminal in the repository: `supabase login`.
-2. **Then the agent (or the owner) continues, in this order:**
-   1. Migrate: the commands in `supabase/README.md`, "Applying migrations to
-      production" (`supabase link`, snapshot, `migration repair` of the 20
-      legacy versions, `db push --dry-run` showing exactly the four files,
-      `db push --remote --skip-vault`, verification).
-   2. Merge: mark #94 ready (`gh pr ready 94`), confirm CI is still green,
-      then `gh pr merge 94 --merge`. Vercel deploys `main`; confirm that the
-      deployment for the merge commit is Ready.
-   3. Deploy the worker from `main`: `modal deploy backend/app.py`.
-   4. Run the smoke tests and the timeout check in section 6.
-3. **Deadline:** steps 1–2.3 before **2027-01-14**, when production loses its
-   scouting model.
+1. **Owner:** Modal dashboard → `courtcheck` workspace → Settings → API Tokens
+   → revoke `ak-b8zw…Rzn` (keep `ak-tOda…uII`); in `anikmajumdar`, revoke
+   `ak-AGCP…2gC` and run `.venv/bin/modal token new --profile anikmajumdar` if
+   that profile is still used.
+2. **Owner decision:** the upload limit (section 7).
+3. **Owner decisions, not urgent:** account-deletion policy; calibrating the
+   new camera angle; reprocessing older recordings; the landing-page copy;
+   whether to remove the test data.
+4. Merge the follow-up pull request with this report and the end-to-end check
+   fix (docs and test only).
