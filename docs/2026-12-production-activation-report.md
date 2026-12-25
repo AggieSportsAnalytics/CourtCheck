@@ -5,8 +5,10 @@ Activation of the production-readiness release
 [the sprint report](2026-12-24-production-readiness-sprint.md)).
 
 **Outcome: blocked before any production change.** The owner approved a new
-Modal token at 15:45 PST. Still waiting on the owner: `supabase login`,
-`gh auth login`, and revoking the exposed Modal tokens in the dashboard. The
+Modal token at 15:45 PST and signed in the GitHub CLI at about 15:55 PST; the
+release pull request (#94, draft) passes CI. Still waiting on the owner:
+`supabase login` (the Supabase CLI refuses to start a login for an agent) and
+revoking the exposed Modal tokens in the dashboard (no CLI or API for it). The
 production database, `main`, Vercel production, and Modal production are
 exactly as they were before this activation. Everything that does not need
 those steps is done, and the remaining steps are listed in order at the end.
@@ -17,11 +19,12 @@ those steps is done, and the remaining steps are listed in order at the end.
 |---|---|---|
 | Inspect authentication | Completed | Git push credentials and the Vercel CLI (`amaj-4063`) work. GitHub CLI, Supabase CLI: not logged in. Modal: the exposed tokens are still the active ones. |
 | Rotate the Modal token | **Partly done** | New `courtcheck` token created, verified, and active since 15:45 PST. The two exposed tokens still authenticate (checked 15:48 PST) until revoked in the dashboard. |
-| Supabase CLI login | **Blocked** | Only the owner can run `supabase login`. |
+| Supabase CLI login | **Blocked** | Only the owner can run `supabase login`: started by an agent, the CLI answers "You can't log in for your human". |
 | Production database migration | Not attempted | Needs the Supabase login. Production checked read-only (below). |
 | Release checks | Completed | All pass, including CI replicated on Python 3.10 (one CI break found and fixed). |
 | Push `feature/courtcheck-production-readiness` | Completed | Pushed without force. |
-| Pull request and merge into `main` | Not attempted | Needs `gh auth login`, and must wait for the migration: the new code calls database functions production does not have yet. |
+| Pull request | Completed (draft) | [#94](https://github.com/AggieSportsAnalytics/CourtCheck/pull/94) into `main`, opened as a draft so it cannot be merged before the migration. All 12 checks pass (CI, CodeQL, pip-audit, npm audit, TruffleHog, Vercel preview) after one test-harness fix. |
+| Merge into `main` | Not attempted | Must wait for the migration: the new code calls database functions production does not have yet. |
 | Vercel production deployment | Not attempted | Follows the merge. The release branch's preview build succeeded on Vercel. |
 | Modal deployment | Not attempted | Needs the migration first. Production still runs the September worker (`gpt-4o-mini`). |
 | Production smoke tests | Not attempted | Need both deployments. |
@@ -49,10 +52,13 @@ those steps is done, and the remaining steps are listed in order at the end.
   refuses to log in on behalf of a person. No other route to the database was
   used (for example a password from Vercel's environment); the migration
   waits for the owner's login.
-- **GitHub.** `gh auth status`: not logged in. `git push` works through the
-  macOS keychain, which was enough for the branch push. Opening and merging
-  the pull request through the API needs `gh auth login`, and no keychain
-  credential was extracted to work around that.
+- **GitHub.** At first `gh` was not logged in (no keychain credential was
+  extracted to work around that). At about 15:55 PST the owner approved a
+  device sign-in that this session started: `gh` is logged in as
+  `AnikMajumdar` (scopes `repo`, `read:org`, `gist`; permission `WRITE`). `main`
+  has no branch protection and no required checks; the release still goes
+  through a pull request and CI, as earlier releases did. The git credential
+  helper (`osxkeychain`) was not changed.
 - **Vercel.** CLI logged in as `amaj-4063`. Project `courtcheck`
   (`amaj-4063s-projects`), root `frontend/web`, production branch `main`,
   deploys from GitHub on every push.
@@ -106,7 +112,7 @@ while every existing row stays.
 | Release head before this report | `9d33a074` |
 | `main` (local and remote) | `0d67395afc4bf71fa34c4d3ce292cc807101aa1f`, unchanged; no merge, no push |
 | Range over `main` | 65 non-merge commits before this report, all Conventional Commits; `main` is an ancestor (no conflicts possible) |
-| Feature branches | the sprint's 13, plus `fix/modal-sdk-compat` (below) and `docs/production-activation-report` (this report); all merged into the release branch with `--no-ff` |
+| Feature branches | the sprint's 13, plus `fix/modal-sdk-compat`, `fix/codeql-test-alerts` (below), and `docs/production-activation-report` (this report); all merged into the release branch with `--no-ff` |
 | Established merge strategy | GitHub pull requests; multi-commit branches merged with a merge commit (`#82`, `#86`, `#89`) |
 
 **Release checks (all on the release branch):**
@@ -124,12 +130,21 @@ while every existing row stays.
 | gitleaks over the 65 commits in `main..HEAD` | No leaks |
 | Committed env files, media, weights, logs, caches | None (`.env.example` holds placeholders only) |
 
-**Fix made during the release checks.** Replicating CI on Python 3.10 with a
-fresh install failed 11 tests: `requirements.txt` does not pin `modal`, a fresh
-install gets Modal SDK 1.6.4, and 1.6 removed `Function.get_raw_f()`, which
-the webhook tests and `backend/tools/local_worker.py` used.
-`fix/modal-sdk-compat` (`09d43706`) switches them to the public `.local()`,
-which works in 1.5 and 1.6. Production code paths were not affected.
+**Fixes made during the release checks.**
+
+- Replicating CI on Python 3.10 with a fresh install failed 11 tests:
+  `requirements.txt` does not pin `modal`, a fresh install gets Modal SDK
+  1.6.4, and 1.6 removed `Function.get_raw_f()`, which the webhook tests and
+  `backend/tools/local_worker.py` used. `fix/modal-sdk-compat` (`09d43706`)
+  switches them to the public `.local()`, which works in 1.5 and 1.6.
+  Production code paths were not affected.
+- CodeQL on #94 reported two alerts in test tooling. The PostgREST contract
+  test wrote its fixed, test-only JWT secret to a temporary config file;
+  `fix/codeql-test-alerts` (`f325b132`) passes the settings through the
+  environment instead. The end-to-end script uploads a test file to a local
+  stack's signed upload URL by design (it refuses hosted URLs); that alert
+  (#40) was dismissed as "used in tests" with that explanation. No open
+  code-scanning alerts remain on #94.
 
 GitHub reports 22 Dependabot alerts on the current `main` (4 critical, 4 high,
 14 moderate). The release replaces the dependencies behind most of them (for
@@ -254,20 +269,15 @@ measured).
      2026-12-24 15:45), the new one. In `anikmajumdar`, revoke `ak-AGCP…2gC`
      and, if that profile is still used, run
      `.venv/bin/modal token new --profile anikmajumdar`.
-   - In a terminal in the repository:
-     ```bash
-     supabase login
-     gh auth login -h github.com -p https -w   # an account that can merge into AggieSportsAnalytics/CourtCheck
-     ```
+   - In a terminal in the repository: `supabase login`.
 2. **Then the agent (or the owner) continues, in this order:**
    1. Migrate: the commands in `supabase/README.md`, "Applying migrations to
       production" (`supabase link`, snapshot, `migration repair` of the 20
       legacy versions, `db push --dry-run` showing exactly the four files,
       `db push --remote --skip-vault`, verification).
-   2. Merge:
-      `gh pr create --base main --head feature/courtcheck-production-readiness`,
-      wait for CI, then `gh pr merge --merge`. Vercel deploys `main`; confirm
-      that the deployment for the merge commit is Ready.
+   2. Merge: mark #94 ready (`gh pr ready 94`), confirm CI is still green,
+      then `gh pr merge 94 --merge`. Vercel deploys `main`; confirm that the
+      deployment for the merge commit is Ready.
    3. Deploy the worker from `main`: `modal deploy backend/app.py`.
    4. Run the smoke tests and the timeout check in section 6.
 3. **Deadline:** steps 1–2.3 before **2027-01-14**, when production loses its
