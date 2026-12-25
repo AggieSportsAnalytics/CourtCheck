@@ -95,19 +95,24 @@ The 2026-12-23 migrations (see `docs/2026-12-23-technical-audit.md`):
 
 ## Applying migrations to production
 
-Pending on production as of 2026-12-24: `20261223000000_matches_integrity`,
+**Applied to production on 2026-12-24 at 16:30 PST**
+(`docs/2026-12-production-activation-report.md`): `20261223000000_matches_integrity`,
 `20261223000001_processing_attempts`, `20261223000002_maintenance`, and
-`20261224000000_processing_run_storage`. Order matters: **database first, then
-Vercel, then Modal.** The migrations are additive, so the currently deployed
-code keeps working after step 4; the new code needs the new functions and
-columns. Vercel builds `main` automatically, so **do not merge the code to
-`main` until step 5 passes**.
+`20261224000000_processing_run_storage`. Production's migration history now
+matches this repository (24 versions), so a future migration needs steps 1, 4,
+and 5 only. Order matters for any release: **database first, then Vercel, then
+Modal.** Vercel builds `main` automatically, so **do not merge code that needs
+a migration until step 5 passes**.
 
-Production has never recorded migration history: the legacy files were applied
-by hand in the SQL editor, so `supabase_migrations.schema_migrations` does not
-exist there. Step 3 records what production already has before anything is
-pushed. Every CLI command below targets production only because of
-`--remote`; without it the CLI targets the local stack.
+Before 2026-12-24, production's history (`supabase_migrations.schema_migrations`)
+held only 4 entries, recorded through the dashboard on 2026-05-21:
+`20260521015308`, `20260521082505`, `20260521094403`, and `20260521095312`. They
+are the same SQL as this repository's `20260520000000` and
+`20260521000000`–`02` (the repository's `rls_hardening` adds an existence
+check). Step 3 marked them reverted and recorded the 20 repository versions as
+applied; no SQL ran. Every CLI command below targets production only because
+of `--remote`; without it the CLI targets the local stack. When an agent runs a
+command that changes production, the CLI also requires `--yes`.
 
 0. **Prerequisites.** Supabase CLI 3.8 or later, signed in by the project owner
    (`supabase login`) and linked: `supabase link --project-ref <project-ref>`.
@@ -136,7 +141,13 @@ pushed. Every CLI command below targets production only because of
      would change what deleting an account does (deferred, see "Account
      deletion"); section 03 of `before.csv` shows the current definition;
    * `20260914000000`: never applied; `20261223000000` adds the same columns.
+
+   The 4 dashboard entries (see above) were marked reverted first, because the
+   CLI refuses to push while the remote history has versions it cannot find
+   locally:
    ```bash
+   supabase migration repair --status reverted --remote \
+     20260521015308 20260521082505 20260521094403 20260521095312
    supabase migration repair --status applied --remote \
      20260401000000 20260416000000 20260422000000 20260422000001 20260422000002 \
      20260423000000 20260502000000 20260513000000 20260513000001 20260513000002 \
@@ -190,16 +201,21 @@ none of the rollbacks deletes a row.
 
 The application has no account-deletion feature; an account is deleted only
 from Dashboard → Authentication → Users (or the Admin API), and what happens is
-decided by three foreign keys that no 2026-12-23/24 migration changes:
+decided by three foreign keys that no 2026-12-23/24 migration changes
+(definitions as found in production on 2026-12-24):
 
-| Foreign key | Definition (repository history) | Effect of deleting a coach |
+| Foreign key | Definition in production | Effect of deleting a coach |
 |---|---|---|
-| `players.user_id → auth.users` | `ON DELETE CASCADE` (`20260910000000`) | the coach's players are deleted (with `ON DELETE SET NULL`, if `20260910000000` never reached production, they would become template players every coach sees) |
-| `matches.player_id → players` | no `ON DELETE` rule | if any of the coach's recordings is tagged with one of those players, **the whole deletion fails** with a foreign-key error |
-| `matches.user_id` | none | otherwise the account is deleted and **its recordings stay** in the database and in Storage, owned by an account that no longer exists: invisible in the app, still holding the coach's video |
+| `matches.user_id → auth.users` | `runs_user_id_fkey`, no `ON DELETE` rule | if the coach owns any recording, **the whole deletion fails** with a foreign-key error |
+| `matches.player_id → players` | no `ON DELETE` rule | the same, for recordings tagged with one of the coach's players |
+| `players.user_id → auth.users` | `ON DELETE CASCADE` | for a coach without recordings, the account is deleted and so are their players |
 
-On the 2026-12-24 copy of production, deleting each of the 37 accounts that own
-data would fail for 3 and leave recordings behind for the rest.
+`runs_user_id_fkey` predates this repository (the table was once called
+`runs`) and no repository migration creates it, so databases built from this
+repository (local stacks, CI) have no foreign key on `matches.user_id`;
+production does. On the 2026-12-24 copy of production, with production's
+foreign keys, deleting each of the 39 probe accounts fails for the 26 that own
+recordings and deletes the other 13.
 `supabase/tests/harness/account_deletion_probe.sql` produces that table; the
 database tests and the rehearsal require identical results before and after
 the migrations. Verify the definitions on production with section 03 of
@@ -207,13 +223,14 @@ the migrations. Verify the definitions on production with section 03 of
 
 Implications for the decision:
 
-* **Delete recordings with the account:** add `matches.user_id → auth.users ON
-  DELETE CASCADE`. Rows go, Storage files do not (a database cascade cannot
-  delete objects): the raw videos and results need a sweep
-  (`cleanup_storage --safe` removes result files of missing rows) or an
-  account-deletion endpoint that removes files first.
-* **Keep recordings:** decide who owns them (`user_id` is `NOT NULL`), and make
-  `matches.player_id` `ON DELETE SET NULL` so deletion stops failing.
+* **Delete recordings with the account:** change `runs_user_id_fkey` (and
+  `matches_player_id_fkey`) to `ON DELETE CASCADE`. Rows go, Storage files do
+  not (a database cascade cannot delete objects): the raw videos and results
+  need a sweep (`cleanup_storage --safe` removes result files of missing rows)
+  or an account-deletion endpoint that removes files first.
+* **Keep recordings:** decide who owns them (`user_id` is `NOT NULL`, and
+  `runs_user_id_fkey` blocks the deletion today), and make
+  `matches.player_id` `ON DELETE SET NULL`.
 * **Until then,** a request to erase a coach's data means deleting their
   recordings first (Recordings page, or `cleanup_storage --match <id>`), then
   the account.

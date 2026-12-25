@@ -102,6 +102,23 @@ deleted; if any recording is tagged with one of them the deletion fails
 their Storage files. Options and their consequences: `supabase/README.md`,
 "Account deletion".
 
+> **Correction (production activation, 2026-12-24 16:30 PST).** Two of the
+> assumptions above were wrong about production, and both were found by the
+> read-only checks before anything was applied:
+> - Production did have a migration history: 4 entries recorded through the
+>   dashboard on 2026-05-21, the same SQL as `20260520000000` and
+>   `20260521000000`–`02`. With the owner's approval they were marked reverted
+>   before the 20 legacy versions were recorded.
+> - Production has a foreign key no repository migration creates:
+>   `matches.user_id → auth.users` (`runs_user_id_fkey`, no `ON DELETE` rule).
+>   Deleting any coach who owns recordings therefore **fails**; recordings are
+>   never orphaned. A rehearsal with production's real foreign keys
+>   (26 accounts blocked, 13 deleted) gave identical results before and after
+>   the migrations, and the migration left all three foreign keys unchanged.
+>
+> Details: `docs/2026-12-production-activation-report.md` and
+> `supabase/README.md`, "Account deletion".
+
 ## B. Storage
 
 **Race fixed.** Before, every run wrote `results/<match id>/processed.mp4`, so a
